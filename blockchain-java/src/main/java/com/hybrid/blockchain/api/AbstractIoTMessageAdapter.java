@@ -106,14 +106,20 @@ public abstract class AbstractIoTMessageAdapter implements IoTMessageAdapter {
         byte[] pubKey = Crypto.derivePublicKey(privKey);
         String nodeAddr = Crypto.deriveAddress(pubKey);
         long nonce = blockchain.getNonce(nodeAddr) + 1;
+        // [HC-108] the fee: built with none, every relayed reading was rejected once the base fee
+        // reached its floor of 1 (after the first block)
+        // [HC-109] hybrid-signed: ECDSA-only transactions are invalid under the default
+        // REQUIRE_QUANTUM_SIG=true, so production nodes rejected every relayed reading
+        java.security.KeyPair pq = com.hybrid.blockchain.security.NodeQuantumKey.get();
         Transaction tx = new Transaction.Builder()
                 .type(type)
                 .from(nodeAddr)
                 .to(deviceId)
                 .amount(0)
+                .fee(Math.max(1, blockchain.getCurrentBaseFee()))
                 .data(payload)
                 .nonce(nonce)
-                .sign(privKey, pubKey);
+                .signHybrid(privKey, pubKey, pq.getPrivate(), pq.getPublic());
 
         blockchain.submitTransaction(tx);   // [HC-104] admit and gossip
         log.info("Submitted {} tx {} for device {}", type, tx.getTxid(), deviceId);

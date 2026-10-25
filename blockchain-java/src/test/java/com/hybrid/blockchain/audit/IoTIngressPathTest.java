@@ -134,6 +134,30 @@ class IoTIngressPathTest {
     }
 
     @Test
+    @DisplayName("[HC-108][HC-109] a gateway-relayed reading pays the base fee, is hybrid-signed, and becomes contract-visible")
+    void gatewayReadingIsIncluded() throws Exception {
+        try (LedgerPoCFixture f = new LedgerPoCFixture(trustAcme())) {
+            f.fund(OWNER.getAddress());
+            f.fund(gatewayAddress());
+            TestKeyPair device = new TestKeyPair(10801);
+            register(f, "dev-8", device, false);
+            assertThat(f.chain.getCurrentBaseFee()).as("after the first blocks the base fee is at its floor").isGreaterThanOrEqualTo(1);
+
+            String txid = gatewaySubmit(new com.hybrid.blockchain.api.MQTTAdapter(f.chain), "dev-8",
+                    reading("dev-8", device, "21.5", System.currentTimeMillis()));
+            Transaction tx = pending(f, txid);
+            assertThat(tx).as("admitted to the mempool").isNotNull();
+            assertThat(tx.getFee()).as("[HC-108]").isGreaterThanOrEqualTo(f.chain.getCurrentBaseFee());
+            assertThat(tx.verifyQuantumSignature()).as("[HC-109] valid under REQUIRE_QUANTUM_SIG=true").isTrue();
+
+            Block b = f.propose();
+            assertThat(b.getTransactions()).anyMatch(t -> t.getId().equals(txid));
+            assertThat(f.chain.getState().getLatestReading(com.hybrid.blockchain.lifecycle.SensorReadings.sensorId("dev-8")))
+                    .as("contract-visible value in milli-units").isEqualTo(21_500L);
+        }
+    }
+
+    @Test
     @DisplayName("[HC-107] TRUSTED_MANUFACTURERS: a malformed or duplicate entry stops the node instead of being skipped")
     void manufacturerListParsing() {
         String key = HexUtils.encode(MAKER.getPublicKey());

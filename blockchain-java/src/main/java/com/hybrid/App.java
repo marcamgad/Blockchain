@@ -114,7 +114,7 @@ public class App {
         blockchain.syncJailedValidators();
         // [HC-088] an in-memory ML-DSA key for the node's own transactions (evidence): required by
         // REQUIRE_QUANTUM_SIG, not bound to the hb account (HC-079)
-        final java.security.KeyPair nodeMldsa = com.hybrid.blockchain.security.QuantumResistantCrypto.generateDilithiumKeyPair(3);
+        final java.security.KeyPair nodeMldsa = com.hybrid.blockchain.security.NodeQuantumKey.get();
         pbft.setEvidenceListener(ev -> {
             try {
                 Transaction tx = com.hybrid.blockchain.consensus.EvidenceTransactions.build(ev, privKey, nodeMldsa,
