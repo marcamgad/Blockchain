@@ -106,3 +106,7 @@ harness/fault-injection/.env.*
 harness/fault-injection/.addresses.*
 harness/fault-injection/docker-compose.*.yml
 harness/fault-injection/results/
+harness/iot-lab/.env.*
+harness/iot-lab/docker-compose.*.yml
+harness/iot-lab/results/
+harness/iot-lab/.labcp/
