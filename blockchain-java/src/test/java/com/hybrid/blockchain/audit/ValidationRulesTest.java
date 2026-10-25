@@ -87,14 +87,19 @@ class ValidationRulesTest {
     }
 
     @Test
-    @DisplayName("a wrong nonce is refused for every account-based type")
+    @DisplayName("a nonce that can never be next, or beyond MAX_NONCE_GAP, is refused for every account-based type (HC-121: in-gap nonces wait)")
     void nonceChecked() {
         String id = "\"tokenId\":\"T\"";
-        rejects(signed(b(Transaction.Type.CONTRACT).to("hbcontract").nonce(7), alice), "Invalid nonce");
-        rejects(signed(b(Transaction.Type.IOT_MANAGEMENT).data(utf8("{\"action\":\"SUSPEND\"}")).nonce(7), alice), "Invalid nonce");
-        rejects(signed(b(Transaction.Type.BURN).amount(1).nonce(7), alice), "Invalid nonce");
-        rejects(signed(b(Transaction.Type.TOKEN_REGISTER).data(utf8("{" + id + "}")).nonce(7), alice), "Invalid nonce");
-        rejects(signed(b(Transaction.Type.TOKEN_BURN).data(utf8("T")).nonce(7), alice), "Invalid nonce");
+        rejects(signed(b(Transaction.Type.CONTRACT).to("hbcontract").nonce(0), alice), "Invalid nonce");   // [HC-121] can never be next
+        rejects(signed(b(Transaction.Type.CONTRACT).to("hbcontract").nonce(com.hybrid.blockchain.Config.MAX_NONCE_GAP + 1L), alice), "nonce");   // beyond the gap
+        rejects(signed(b(Transaction.Type.IOT_MANAGEMENT).data(utf8("{\"action\":\"SUSPEND\"}")).nonce(0), alice), "Invalid nonce");   // [HC-121] can never be next
+        rejects(signed(b(Transaction.Type.IOT_MANAGEMENT).data(utf8("{\"action\":\"SUSPEND\"}")).nonce(com.hybrid.blockchain.Config.MAX_NONCE_GAP + 1L), alice), "nonce");   // beyond the gap
+        rejects(signed(b(Transaction.Type.BURN).amount(1).nonce(0), alice), "Invalid nonce");   // [HC-121] can never be next
+        rejects(signed(b(Transaction.Type.BURN).amount(1).nonce(com.hybrid.blockchain.Config.MAX_NONCE_GAP + 1L), alice), "nonce");   // beyond the gap
+        rejects(signed(b(Transaction.Type.TOKEN_REGISTER).data(utf8("{" + id + "}")).nonce(0), alice), "Invalid nonce");   // [HC-121] can never be next
+        rejects(signed(b(Transaction.Type.TOKEN_REGISTER).data(utf8("{" + id + "}")).nonce(com.hybrid.blockchain.Config.MAX_NONCE_GAP + 1L), alice), "nonce");   // beyond the gap
+        rejects(signed(b(Transaction.Type.TOKEN_BURN).data(utf8("T")).nonce(0), alice), "Invalid nonce");   // [HC-121] can never be next
+        rejects(signed(b(Transaction.Type.TOKEN_BURN).data(utf8("T")).nonce(com.hybrid.blockchain.Config.MAX_NONCE_GAP + 1L), alice), "nonce");   // beyond the gap
     }
 
     @Test
@@ -116,7 +121,8 @@ class ValidationRulesTest {
         reg.registerToken("CAP", "Capped", "CAP", 0, 10, alice.getAddress());
         rejects(signed(b(Transaction.Type.TOKEN_MINT).to("hbx").amount(1).data(utf8("CAP")).nonce(1), poor), "Only token owner can mint");
         rejects(signed(b(Transaction.Type.TOKEN_MINT).to("hbx").amount(11).data(utf8("CAP")).nonce(1), alice), "Minting would exceed max supply");
-        rejects(signed(b(Transaction.Type.TOKEN_MINT).to("hbx").amount(1).data(utf8("CAP")).nonce(7), alice), "Invalid nonce");
+        rejects(signed(b(Transaction.Type.TOKEN_MINT).to("hbx").amount(1).data(utf8("CAP")).nonce(0), alice), "Invalid nonce");   // [HC-121] can never be next
+        rejects(signed(b(Transaction.Type.TOKEN_MINT).to("hbx").amount(1).data(utf8("CAP")).nonce(com.hybrid.blockchain.Config.MAX_NONCE_GAP + 1L), alice), "nonce");   // beyond the gap
         rejects(signed(b(Transaction.Type.TOKEN_TRANSFER).to("hbx").amount(1).data(utf8("CAP")).nonce(1), alice), "Insufficient CAP balance");
     }
 }

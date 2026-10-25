@@ -121,16 +121,21 @@ public class TransactionLifecycleTest {
     }
 
     @Test
-    @DisplayName("T1.5 — ACCOUNT type: nonce gap")
+    @DisplayName("T1.5 — ACCOUNT type: a nonce ahead of a gap waits (HC-121); a used nonce or one beyond MAX_NONCE_GAP is refused")
     void testAccountTransferNonceGap() throws Exception {
         TestKeyPair alice = new TestKeyPair(50);
         blockchain.getAccountState().credit(alice.getAddress(), INITIAL_BALANCE);
 
-        Transaction tx = TestTransactionFactory.createAccountTransfer(alice, "bob", 100L, 1L, 3L);
+        // [HC-121] gossip gives no order: nonce 3 before 1 and 2 is admitted and waits in the mempool
+        blockchain.addTransaction(TestTransactionFactory.createAccountTransfer(alice, "bob", 100L, 1L, 3L));
 
-        assertThatThrownBy(() -> blockchain.addTransaction(tx))
-                .as("Should throw Invalid nonce")
-                .hasMessageContaining("Invalid nonce");
+        assertThatThrownBy(() -> blockchain.addTransaction(TestTransactionFactory.createAccountTransfer(alice, "bob", 100L, 1L, 0L)))
+                .as("a nonce that can never be next (<= committed)")
+                .hasMessageContaining("nonce");
+        assertThatThrownBy(() -> blockchain.addTransaction(TestTransactionFactory.createAccountTransfer(alice, "bob", 100L, 1L,
+                Config.MAX_NONCE_GAP + 1L)))
+                .as("beyond MAX_NONCE_GAP")
+                .hasMessageContaining("once");
     }
 
     @Test

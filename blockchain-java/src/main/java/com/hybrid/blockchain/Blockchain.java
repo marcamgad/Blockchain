@@ -335,15 +335,23 @@ public class Blockchain {
      * never included. Admission only: block validity checks nonces separately (validateBlock).
      */
     private long expectedAdmissionNonce(Transaction tx) {
-        long expected = state.getNonce(tx.getFrom()) + 1;
+        long committed = state.getNonce(tx.getFrom());
+        java.util.Set<Long> taken = new java.util.HashSet<>();
+        long expected = committed + 1;
         if (mempool != null) {
             for (Transaction ptx : mempool.toArray()) {
                 // [HC-025] a pending tx must not count itself
                 if (tx.getFrom().equals(ptx.getFrom()) && !ptx.getId().equals(tx.getId())) {
+                    taken.add(ptx.getNonce());
                     expected = Math.max(expected, ptx.getNonce() + 1);
                 }
             }
         }
+        // [HC-121] gossip gives no order: a nonce ahead of a gap is admitted (it waits in the mempool;
+        // blocks take each sender's contiguous prefix only). Bounded by MAX_NONCE_GAP; a nonce already
+        // committed or taken by another pending tx is still refused (the caller compares with this value).
+        long n = tx.getNonce();
+        if (n > committed && n <= committed + Config.MAX_NONCE_GAP && !taken.contains(n)) return n;
         return expected;
     }
 
