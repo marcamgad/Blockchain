@@ -53,6 +53,14 @@ import java.util.function.BooleanSupplier;
  */
 public final class IoTLabTool {
 
+    static {
+        // Californium needs its configuration modules registered before a CoapClient exists
+        // (CoAPAdapter does the same in its static block, which this tool never loads)
+        org.eclipse.californium.core.config.CoapConfig.register();
+        org.eclipse.californium.elements.config.UdpConfig.register();
+        org.eclipse.californium.elements.config.SystemConfig.register();
+    }
+
     static final String MANUFACTURER = "lab-mfr";
     static final String MODEL = "lab-sensor-v1";
     private final ObjectMapper m = new ObjectMapper();
