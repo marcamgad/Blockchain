@@ -112,3 +112,21 @@ gossip dropped). Both are open.
 - L-14 contract action.
 
 These are next.
+
+## Later on 2026-10-25
+
+**Confirmations and fixes:**
+- **Second independent all-green run** on `main` (`20261025T130102Z-N4-D10`, run by hand). The gateway needed 25 s to see the activations. The late reading was stored as history and did not become the value.
+- **HC-122 fixed** (`194e4f2`): the gateway holds readings of devices it does not know yet.
+- **HC-121 fixed** (`caffa1f`): out-of-order admission within `MAX_NONCE_GAP`.
+- The full suite passes 762/762; the audit PoC suite passes 30/30.
+
+**Build speed:**
+- `.dockerignore` (`ed3d706`): the build context is the node jar only (about 50 MB), not the whole 244 MB directory.
+- A Dockerfile reorder, so a new jar reuses the cached apt layer, is written but **not committed**: no build has completed with it yet.
+
+**Not run:**
+- The live HC-122 check, `LAB_SEND_EARLY=1 harness/iot-lab/lab.sh 4 10`.
+- The Dockerfile verification.
+
+The host currently gets TLS handshake timeouts from Docker Hub, so builds hang while resolving the base image `eclipse-temurin:17-jre-jammy`.

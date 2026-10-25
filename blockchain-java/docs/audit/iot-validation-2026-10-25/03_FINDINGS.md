@@ -287,7 +287,7 @@ node-level lock. The adapters and the evidence listener use it.
 
 ## HC-121 · P2 · Out-of-order gossip of one sender's transactions is dropped
 
-> **Status 2026-10-25: Open.** Found by the IoT lab run.
+> **Status 2026-10-25: Fixed** (`caffa1f`): in-gap nonces wait in the mempool; a used nonce, a taken nonce or one beyond `MAX_NONCE_GAP` is refused. Regression: `OutOfOrderAdmissionTest`; three older tests now assert both limits of the rule. Not yet re-checked live.
 
 **Confidence:** Confirmed (live logs). **Evidence level:** 4.
 
@@ -305,7 +305,7 @@ submitted in order to v1, reached the gateway in a different order. The gateway 
 
 ## HC-122 · P2 · A gateway that lags behind refuses readings of just-activated devices
 
-> **Status 2026-10-25: Open.** Found by the third lab run on `main` (`20261025T115154Z-N4-D10`, L-1 0/10).
+> **Status 2026-10-25: Fixed** (`194e4f2`): readings of devices unknown to the gateway are held (at most 1000, for two block times) and relayed once the device is known. Regression: `IoTIngressPathTest.readingOfNotYetActiveDeviceIsHeld`. Live check: `LAB_SEND_EARLY=1 lab.sh 4 10`, **not yet run** (Docker Hub timeouts on the host). Found by the third lab run on `main` (`20261025T115154Z-N4-D10`, L-1 0/10).
 
 **Confidence:** Confirmed (live). **Evidence level:** 4.
 
