@@ -275,10 +275,17 @@ public final class IoTLabTool {
 
         // a device starts sending once ITS GATEWAY knows it is active: the gateway checks readings
         // against its own state, which can be a block behind the validators (finding HC-122)
-        long gwWait = System.currentTimeMillis();
-        boolean gwKnows = waitUntil(() -> ids.stream().allMatch(id -> "ACTIVE".equals(deviceStatus(gatewayRest, id))), blockMs * 3);
-        record("L-0 gateway sees the registration", gwKnows ? "PASS" : "FAIL", devices + " ACTIVE on the gateway", gwKnows,
-                Map.of("waitedMs", System.currentTimeMillis() - gwWait));
+        if (Boolean.parseBoolean(System.getenv().getOrDefault("LAB_SEND_EARLY", "false"))) {
+            // [HC-122] send at once: readings of devices the gateway has not synced yet must be held, not lost
+            long gwActive = ids.stream().filter(id -> "ACTIVE".equals(deviceStatus(gatewayRest, id))).count();
+            record("L-0 devices send before their gateway has synced (LAB_SEND_EARLY)", "INFO", null,
+                    gwActive + "/" + devices + " ACTIVE on the gateway when sending", null);
+        } else {
+            long gwWait = System.currentTimeMillis();
+            boolean gwKnows = waitUntil(() -> ids.stream().allMatch(id -> "ACTIVE".equals(deviceStatus(gatewayRest, id))), blockMs * 3);
+            record("L-0 gateway sees the registration", gwKnows ? "PASS" : "FAIL", devices + " ACTIVE on the gateway", gwKnows,
+                    Map.of("waitedMs", System.currentTimeMillis() - gwWait));
+        }
 
         // 3. readings: half over MQTT, half over CoAP; every device sends one valid reading
         long t0 = System.currentTimeMillis();

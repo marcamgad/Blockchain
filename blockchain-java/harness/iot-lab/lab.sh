@@ -120,7 +120,7 @@ VALS="$(IFS=,; echo "${NODES[*]:0:$N}")"
 ( cd "$ROOT" && LAB_VALIDATORS="$VALS" LAB_GATEWAY_REST="http://localhost:18090" LAB_MQTT="tcp://localhost:18830" \
   LAB_COAP="coap://localhost:15690" LAB_FUNDER_KEY="$(get V1_KEY "$ENV")" LAB_GATEWAY_KEY="$(get GW_KEY "$LENV")" \
   LAB_MANUFACTURER_KEY="$(get LAB_MANUFACTURER_KEY "$LENV")" LAB_FLEET_SEED="$(get LAB_FLEET_SEED "$LENV")" \
-  LAB_DEVICES="$DEVICES" LAB_OUT="$OUT" LAB_BLOCK_S="$BLOCK_S" \
+  LAB_DEVICES="$DEVICES" LAB_OUT="$OUT" LAB_BLOCK_S="$BLOCK_S" LAB_SEND_EARLY="${LAB_SEND_EARLY:-false}" \
   java "$UDS" -DDEBUG=true -DSTORAGE_AES_KEY="$(rand_hex 16)" -cp "$CP" com.hybrid.blockchain.harness.IoTLabTool run ) || echo "lab tool exited with an error (see $OUT)"
 # L-15: every node (validators AND gateway) holds the same blocks and state roots
 "$PY" "$FI/check.py" --nodes "$(IFS=,; echo "${NODES[*]}")" --phase "L-15 convergence" --out "$OUT" || true
