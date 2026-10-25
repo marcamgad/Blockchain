@@ -1,0 +1,5 @@
+# The image needs only the Boot jar (Dockerfile: COPY target/blockchain-java-*-SNAPSHOT.jar).
+# Without this file the whole directory (target/, harness snapshots, logs: ~250 MB) was sent to
+# Docker on every build, which took minutes.
+*
+!target/blockchain-java-*-SNAPSHOT.jar
