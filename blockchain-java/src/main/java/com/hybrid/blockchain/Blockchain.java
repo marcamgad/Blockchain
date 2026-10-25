@@ -294,6 +294,40 @@ public class Blockchain {
 
 
     // Validate a transaction according to type
+    /**
+     * The nonce a NEW transaction of {@code address} must carry: one past its committed nonce and
+     * past its pending transactions in the mempool.
+     */
+    public long nextNonce(String address) {
+        long next = state.getNonce(address) + 1;
+        if (mempool != null) {
+            for (Transaction ptx : mempool.toArray()) {
+                if (address.equals(ptx.getFrom())) next = Math.max(next, ptx.getNonce() + 1);
+            }
+        }
+        return next;
+    }
+
+    /**
+     * [HC-110] Mempool admission: the nonce must follow the sender's committed nonce AND its pending
+     * transactions. Only ACCOUNT did this; every other type (TELEMETRY, IOT_MANAGEMENT, CONTRACT,
+     * tokens, ...) demanded committed + 1, so a sender got one transaction per block (a gateway: one
+     * reading per 60 s) and a second one was either refused or admitted with a duplicate nonce and
+     * never included. Admission only: block validity checks nonces separately (validateBlock).
+     */
+    private long expectedAdmissionNonce(Transaction tx) {
+        long expected = state.getNonce(tx.getFrom()) + 1;
+        if (mempool != null) {
+            for (Transaction ptx : mempool.toArray()) {
+                // [HC-025] a pending tx must not count itself
+                if (tx.getFrom().equals(ptx.getFrom()) && !ptx.getId().equals(tx.getId())) {
+                    expected = Math.max(expected, ptx.getNonce() + 1);
+                }
+            }
+        }
+        return expected;
+    }
+
     public void validateTransaction(Transaction tx) throws Exception { validateTransaction(tx, false); }
     public void validateTransaction(Transaction tx, boolean skipNonce) throws Exception {
         if (tx.getType() == Transaction.Type.MINT && tx.getFrom() != null)
@@ -382,15 +416,7 @@ public class Blockchain {
                         throw new IllegalArgumentException("Nonce too far in future: gap exceeds " + Config.MAX_NONCE_GAP);
                     }
 
-                    long expectedNonce = currentNonce + 1;
-                    if (this.mempool != null) {
-                        for (Transaction ptx : mempool.toArray()) {
-                            // [HC-025] a pending tx must not count itself
-                            if (tx.getFrom().equals(ptx.getFrom()) && !ptx.getId().equals(tx.getId())) {
-                                expectedNonce = Math.max(expectedNonce, ptx.getNonce() + 1);
-                            }
-                        }
-                    }
+                    long expectedNonce = expectedAdmissionNonce(tx);
                     if (tx.getNonce() != expectedNonce) throw new IllegalArgumentException("Invalid nonce: expected " + expectedNonce + " got " + tx.getNonce());
                 }
                 long baseFeeAcc = feeMarket.getCurrentBaseFee(storage);
@@ -426,7 +452,7 @@ public class Blockchain {
                     if (tx.getFrom() != null) {
                     long contractBalance = state.getBalance(tx.getFrom());
                     if (!skipNonce) {
-                        long expectedContractNonce = state.getNonce(tx.getFrom()) + 1;
+                        long expectedContractNonce = expectedAdmissionNonce(tx);   // [HC-110]
                         if (tx.getNonce() != expectedContractNonce) throw new IllegalArgumentException("Invalid nonce: expected " + expectedContractNonce + " got " + tx.getNonce());
                     }
                     long contractTotal;
@@ -445,7 +471,7 @@ public class Blockchain {
                 if (tx.getFrom() != null) {
                     long iotBalance = state.getBalance(tx.getFrom());
                     if (!skipNonce) {
-                        long expectedIotNonce = state.getNonce(tx.getFrom()) + 1;
+                        long expectedIotNonce = expectedAdmissionNonce(tx);   // [HC-110]
                         if (tx.getNonce() != expectedIotNonce) throw new IllegalArgumentException("Invalid nonce: expected " + expectedIotNonce + " got " + tx.getNonce());
                     }
                     if (iotBalance < tx.getFee())
@@ -469,7 +495,7 @@ public class Blockchain {
                     throw new Exception("BURN must have a from address");
                 long burnBalance = state.getBalance(tx.getFrom());
                     if (!skipNonce) {
-                        long expectedBurnNonce = state.getNonce(tx.getFrom()) + 1;
+                        long expectedBurnNonce = expectedAdmissionNonce(tx);   // [HC-110]
                         if (tx.getNonce() != expectedBurnNonce) throw new IllegalArgumentException("Invalid nonce: expected " + expectedBurnNonce + " got " + tx.getNonce());
                     }
                 long burnTotal;
@@ -514,7 +540,7 @@ public class Blockchain {
                 }
 
                 if (!skipNonce) {
-                    long expectedPriNonce = state.getNonce(tx.getFrom()) + 1;
+                    long expectedPriNonce = expectedAdmissionNonce(tx);   // [HC-110]
                     if (tx.getNonce() != expectedPriNonce) throw new IllegalArgumentException("Invalid nonce: expected " + expectedPriNonce + " got " + tx.getNonce());
                 }
                 if (state.getBalance(tx.getFrom()) < tx.getFee())
@@ -553,7 +579,7 @@ public class Blockchain {
                     if (nativeBal < tx.getFee())
                         throw new Exception("Insufficient native balance for fee");
                     if (!skipNonce) {
-                        long ttExpected = state.getNonce(tx.getFrom()) + 1;
+                        long ttExpected = expectedAdmissionNonce(tx);   // [HC-110]
                         if (tx.getNonce() != ttExpected) throw new IllegalArgumentException("Invalid nonce: expected " + ttExpected + " got " + tx.getNonce());
                     }
                 }
@@ -669,7 +695,7 @@ public class Blockchain {
                     if (telemBal < tx.getFee())
                         throw new Exception("Insufficient funds for telemetry fee: balance=" + telemBal + ", fee=" + tx.getFee());
                     if (!skipNonce) {
-                        long telemExpectedNonce = state.getNonce(tx.getFrom()) + 1;
+                        long telemExpectedNonce = expectedAdmissionNonce(tx);   // [HC-110]
                         if (tx.getNonce() != telemExpectedNonce) throw new IllegalArgumentException("Invalid nonce: expected " + telemExpectedNonce + " got " + tx.getNonce());
                     }
                 }
@@ -687,7 +713,7 @@ public class Blockchain {
                     if (tokenId == null || tokenId.trim().isEmpty())
                         throw new Exception("TOKEN_REGISTER missing tokenId");
                     if (!skipNonce) {
-                        long trExpected = state.getNonce(tx.getFrom()) + 1;
+                        long trExpected = expectedAdmissionNonce(tx);   // [HC-110]
                         if (tx.getNonce() != trExpected) throw new IllegalArgumentException("Invalid nonce: expected " + trExpected + " got " + tx.getNonce());
                     }
                 }
@@ -710,7 +736,7 @@ public class Blockchain {
                     if (info.maxSupply > 0 && info.totalMinted + tx.getAmount() > info.maxSupply)
                         throw new Exception("Minting would exceed max supply for " + tokenId);
                     if (!skipNonce) {
-                        long tmExpected = state.getNonce(tx.getFrom()) + 1;
+                        long tmExpected = expectedAdmissionNonce(tx);   // [HC-110]
                         if (tx.getNonce() != tmExpected) throw new IllegalArgumentException("Invalid nonce: expected " + tmExpected + " got " + tx.getNonce());
                     }
                 }
@@ -727,7 +753,7 @@ public class Blockchain {
                     if (tokenBal < tx.getAmount())
                         throw new Exception("Insufficient " + tokenId + " balance for burn");
                     if (!skipNonce) {
-                        long tbExpected = state.getNonce(tx.getFrom()) + 1;
+                        long tbExpected = expectedAdmissionNonce(tx);   // [HC-110]
                         if (tx.getNonce() != tbExpected) throw new IllegalArgumentException("Invalid nonce: expected " + tbExpected + " got " + tx.getNonce());
                     }
                 }
@@ -745,7 +771,7 @@ public class Blockchain {
                 if (state.isJailed(ev.validatorId))
                     throw new Exception("Validator already jailed: " + ev.validatorId);
                 if (!skipNonce) {
-                    long expected = state.getNonce(tx.getFrom()) + 1;
+                    long expected = expectedAdmissionNonce(tx);   // [HC-110]
                     if (tx.getNonce() != expected) throw new IllegalArgumentException("Invalid nonce: expected " + expected + " got " + tx.getNonce());
                 }
                 if (state.getBalance(tx.getFrom()) < tx.getFee())

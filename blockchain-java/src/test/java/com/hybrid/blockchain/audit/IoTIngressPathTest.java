@@ -215,6 +215,37 @@ class IoTIngressPathTest {
     }
 
     @Test
+    @DisplayName("[HC-110] several transactions of one sender in one block window: readings of two devices, two PROVISIONs")
+    void severalPendingTransactionsPerSender() throws Exception {
+        try (LedgerPoCFixture f = new LedgerPoCFixture(trustAcme())) {
+            f.fund(OWNER.getAddress());
+            f.fund(gatewayAddress());
+            TestKeyPair d1 = new TestKeyPair(11001), d2 = new TestKeyPair(11002);
+            long n = f.chain.getNonce(OWNER.getAddress());
+            Transaction p1 = management(f, provision("dev-a", d1, false), n + 1);
+            Transaction p2 = management(f, provision("dev-b", d2, false), n + 2);
+            f.chain.addTransaction(p1);
+            f.chain.addTransaction(p2);   // second pending IOT_MANAGEMENT of the same owner
+            f.propose();
+            assertThat(status(f, "dev-a")).isEqualTo("PROVISIONING");
+            assertThat(status(f, "dev-b")).isEqualTo("PROVISIONING");
+            n = f.chain.getNonce(OWNER.getAddress());
+            f.chain.addTransaction(management(f, activate("dev-a", d1), n + 1));
+            f.chain.addTransaction(management(f, activate("dev-b", d2), n + 2));
+            f.propose();
+
+            com.hybrid.blockchain.api.MQTTAdapter gw = new com.hybrid.blockchain.api.MQTTAdapter(f.chain);
+            long t = System.currentTimeMillis();
+            String r1 = gatewaySubmit(gw, "dev-a", reading("dev-a", d1, "1.5", t));
+            String r2 = gatewaySubmit(gw, "dev-b", reading("dev-b", d2, "2.5", t));
+            Block b = f.propose();
+            assertThat(b.getTransactions()).as("both readings in one block").anyMatch(x -> x.getId().equals(r1))
+                    .anyMatch(x -> x.getId().equals(r2));
+            assertThat(f.chain.getState().getLatestReading(com.hybrid.blockchain.lifecycle.SensorReadings.sensorId("dev-b"))).isEqualTo(2_500L);
+        }
+    }
+
+    @Test
     @DisplayName("[HC-107] TRUSTED_MANUFACTURERS: a malformed or duplicate entry stops the node instead of being skipped")
     void manufacturerListParsing() {
         String key = HexUtils.encode(MAKER.getPublicKey());

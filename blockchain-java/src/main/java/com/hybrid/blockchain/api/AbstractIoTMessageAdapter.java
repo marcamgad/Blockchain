@@ -105,7 +105,8 @@ public abstract class AbstractIoTMessageAdapter implements IoTMessageAdapter {
         BigInteger privKey = Config.getNodePrivateKey();   // throws if no node key: unsigned txs are never valid
         byte[] pubKey = Crypto.derivePublicKey(privKey);
         String nodeAddr = Crypto.deriveAddress(pubKey);
-        long nonce = blockchain.getNonce(nodeAddr) + 1;
+        // [HC-110] past this gateway's pending readings too (submission is synchronized)
+        long nonce = blockchain.nextNonce(nodeAddr);
         // [HC-108] the fee: built with none, every relayed reading was rejected once the base fee
         // reached its floor of 1 (after the first block)
         // [HC-109] hybrid-signed: ECDSA-only transactions are invalid under the default
