@@ -184,6 +184,37 @@ class IoTIngressPathTest {
     }
 
     @Test
+    @DisplayName("[HC-112] CoAP /telemetry accepts a device-signed reading and relays it")
+    void coapAcceptsSignedReading() throws Exception {
+        try (LedgerPoCFixture f = new LedgerPoCFixture(trustAcme())) {
+            f.fund(OWNER.getAddress());
+            f.fund(gatewayAddress());
+            TestKeyPair device = new TestKeyPair(11201);
+            register(f, "dev-12", device, false);
+            int port;
+            try (java.net.DatagramSocket probe = new java.net.DatagramSocket(0)) { port = probe.getLocalPort(); }
+            com.hybrid.blockchain.api.CoAPAdapter coap = new com.hybrid.blockchain.api.CoAPAdapter(f.chain, port);
+            coap.start(true);
+            try {
+                org.eclipse.californium.core.CoapClient client = new org.eclipse.californium.core.CoapClient("coap://localhost:" + port + "/telemetry");
+                client.setTimeout(5_000L);
+                org.eclipse.californium.core.CoapResponse r = client.post(reading("dev-12", device, "3.5", System.currentTimeMillis()),
+                        org.eclipse.californium.core.coap.MediaTypeRegistry.APPLICATION_JSON);
+                assertThat(r).isNotNull();
+                assertThat(r.getCode()).as(r.getResponseText()).isEqualTo(org.eclipse.californium.core.coap.CoAP.ResponseCode.CREATED);
+                assertThat(pending(f, r.getResponseText().trim())).as("the reading is in the mempool").isNotNull();
+
+                org.eclipse.californium.core.CoapResponse forged = client.post(reading("dev-12", new TestKeyPair(11202), "3.5",
+                        System.currentTimeMillis()), org.eclipse.californium.core.coap.MediaTypeRegistry.APPLICATION_JSON);
+                assertThat(forged.getCode()).isEqualTo(org.eclipse.californium.core.coap.CoAP.ResponseCode.BAD_REQUEST);
+                client.shutdown();
+            } finally {
+                coap.stop();
+            }
+        }
+    }
+
+    @Test
     @DisplayName("[HC-107] TRUSTED_MANUFACTURERS: a malformed or duplicate entry stops the node instead of being skipped")
     void manufacturerListParsing() {
         String key = HexUtils.encode(MAKER.getPublicKey());

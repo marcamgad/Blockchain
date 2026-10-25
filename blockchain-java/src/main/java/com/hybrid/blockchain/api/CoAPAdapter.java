@@ -127,8 +127,11 @@ public class CoAPAdapter extends AbstractIoTMessageAdapter {
         }
 
         /**
-         * Accepts a minimal JSON body: {@code {"deviceId":"<id>","value":<number>}} and
-         * submits it as a signed TELEMETRY transaction via the shared ingress path.
+         * Accepts a device-signed reading ({@link com.hybrid.blockchain.lifecycle.DeviceReading}:
+         * {@code {"deviceId","payload","timestamp","signature"}}) and relays it as a TELEMETRY
+         * transaction via the shared ingress path, which verifies the device signature.
+         * [HC-112] It used to demand a {@code value} field as well, which a signed envelope cannot
+         * carry, so no valid reading was ever accepted.
          *
          * <p>Response codes: CREATED (2.01)+txid on success; BAD_REQUEST (4.00) on
          * missing/malformed payload; SERVICE_UNAVAILABLE (5.03) when rate-limited;
@@ -145,9 +148,9 @@ public class CoAPAdapter extends AbstractIoTMessageAdapter {
             try {
                 @SuppressWarnings("unchecked")
                 Map<String, Object> body = mapper.readValue(payload, Map.class);
-                if (!body.containsKey("deviceId") || !body.containsKey("value")) {
+                if (!body.containsKey("deviceId")) {
                     exchange.respond(CoAP.ResponseCode.BAD_REQUEST,
-                            "Missing required fields: deviceId, value");
+                            "Missing required field: deviceId (send a device-signed reading)");
                     return;
                 }
                 deviceId = String.valueOf(body.get("deviceId"));
