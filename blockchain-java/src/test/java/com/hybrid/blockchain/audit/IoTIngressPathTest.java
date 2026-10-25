@@ -1,0 +1,164 @@
+package com.hybrid.blockchain.audit;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.hybrid.blockchain.Block;
+import com.hybrid.blockchain.Crypto;
+import com.hybrid.blockchain.HexUtils;
+import com.hybrid.blockchain.TestKeyPair;
+import com.hybrid.blockchain.Transaction;
+import com.hybrid.blockchain.lifecycle.DeviceLifecycleManager;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * The device-to-chain path, end to end, through the mempool and the production block builder:
+ * nothing is written into state by hand. Each test is the regression test of one finding of the
+ * IoT validation audit (docs/audit/iot-validation-2026-10-25/03_FINDINGS.md).
+ */
+class IoTIngressPathTest {
+
+    static final ObjectMapper M = new ObjectMapper();
+    static final String MFR = "acme";
+    static final String MODEL = "t1";
+    static final TestKeyPair MAKER = new TestKeyPair(10701);
+    static final TestKeyPair OWNER = new TestKeyPair(10702);
+
+    static Map<String, byte[]> trustAcme() {
+        return Map.of(MFR, MAKER.getPublicKey());
+    }
+
+    /** An owner-signed IOT_MANAGEMENT transaction with {@code body} as data. */
+    static Transaction management(LedgerPoCFixture f, Map<String, Object> body, long nonce) throws Exception {
+        return new Transaction.Builder().type(Transaction.Type.IOT_MANAGEMENT).from(OWNER.getAddress())
+                .to((String) body.get("deviceId")).amount(0).fee(Math.max(1, f.chain.getCurrentBaseFee())).nonce(nonce)
+                .data(M.writeValueAsBytes(body)).sign(OWNER.getPrivateKey(), OWNER.getPublicKey());
+    }
+
+    static Map<String, Object> provision(String deviceId, TestKeyPair device) {
+        byte[] msg = (deviceId + MFR + MODEL).getBytes(StandardCharsets.UTF_8);
+        byte[] combined = new byte[msg.length + device.getPublicKey().length];
+        System.arraycopy(msg, 0, combined, 0, msg.length);
+        System.arraycopy(device.getPublicKey(), 0, combined, msg.length, device.getPublicKey().length);
+        Map<String, Object> p = new LinkedHashMap<>();
+        p.put("action", "PROVISION");
+        p.put("deviceId", deviceId);
+        p.put("manufacturer", MFR);
+        p.put("model", MODEL);
+        p.put("devicePublicKey", HexUtils.encode(device.getPublicKey()));
+        p.put("manufacturerSignature", HexUtils.encode(Crypto.sign(Crypto.hash(combined), MAKER.getPrivateKey())));
+        return p;
+    }
+
+    /** PROVISION with an explicit PUF setting (the action's default is PUF-enabled). */
+    static Map<String, Object> provision(String deviceId, TestKeyPair device, boolean puf) {
+        Map<String, Object> p = provision(deviceId, device);
+        p.put("pufEnabled", puf);
+        return p;
+    }
+
+    /** Provisions and activates {@code deviceId} through two blocks. */
+    static void register(LedgerPoCFixture f, String deviceId, TestKeyPair device, Boolean puf) throws Exception {
+        f.chain.addTransaction(management(f, puf == null ? provision(deviceId, device) : provision(deviceId, device, puf),
+                f.chain.getNonce(OWNER.getAddress()) + 1));
+        f.propose();
+        f.chain.addTransaction(management(f, activate(deviceId, device), f.chain.getNonce(OWNER.getAddress()) + 1));
+        f.propose();
+        assertThat(status(f, deviceId)).isEqualTo("ACTIVE");
+    }
+
+    /** The gateway ingress action (MQTT and CoAP share it), as a transport would call it. */
+    static String gatewaySubmit(com.hybrid.blockchain.api.AbstractIoTMessageAdapter a, String deviceId, byte[] payload) throws Exception {
+        java.lang.reflect.Method m = com.hybrid.blockchain.api.AbstractIoTMessageAdapter.class
+                .getDeclaredMethod("submitDeviceTx", Transaction.Type.class, String.class, byte[].class);
+        m.setAccessible(true);
+        try {
+            return (String) m.invoke(a, Transaction.Type.TELEMETRY, deviceId, payload);
+        } catch (java.lang.reflect.InvocationTargetException e) {
+            throw (Exception) e.getCause();
+        }
+    }
+
+    static byte[] reading(String deviceId, TestKeyPair device, String value, long time) {
+        return com.hybrid.blockchain.lifecycle.DeviceReading.sign(deviceId, value.getBytes(StandardCharsets.UTF_8), time,
+                device.getPrivateKey()).toJson();
+    }
+
+    static String gatewayAddress() {
+        return Crypto.deriveAddress(Crypto.derivePublicKey(com.hybrid.blockchain.Config.getNodePrivateKey()));
+    }
+
+    static Transaction pending(LedgerPoCFixture f, String txid) {
+        return f.chain.getMempool().toArray().stream().filter(t -> t.getId().equals(txid)).findFirst().orElse(null);
+    }
+
+    static Map<String, Object> activate(String deviceId, TestKeyPair device) {
+        Map<String, Object> a = new LinkedHashMap<>();
+        a.put("action", "ACTIVATE");
+        a.put("deviceId", deviceId);
+        a.put("owner", OWNER.getAddress());
+        a.put("devicePublicKey", HexUtils.encode(device.getPublicKey()));
+        a.put("activationSignature", HexUtils.encode(Crypto.sign(DeviceLifecycleManager.activationDigest(deviceId, OWNER.getAddress()),
+                device.getPrivateKey())));
+        return a;
+    }
+
+    static String status(LedgerPoCFixture f, String deviceId) {
+        try {
+            return f.chain.getState().getLifecycleManager().getDeviceRecord(deviceId).getStatus().name();
+        } catch (Exception e) {
+            return "NONE";
+        }
+    }
+
+    @Test
+    @DisplayName("[HC-107] a manufacturer in the genesis trust list lets a device be provisioned and activated through blocks")
+    void genesisManufacturerEnablesRegistration() throws Exception {
+        try (LedgerPoCFixture f = new LedgerPoCFixture(trustAcme())) {
+            f.fund(OWNER.getAddress());
+            TestKeyPair device = new TestKeyPair(10703);
+
+            f.chain.addTransaction(management(f, provision("dev-1", device), f.chain.getNonce(OWNER.getAddress()) + 1));
+            f.propose();
+            assertThat(status(f, "dev-1")).isEqualTo("PROVISIONING");
+
+            f.chain.addTransaction(management(f, activate("dev-1", device), f.chain.getNonce(OWNER.getAddress()) + 1));
+            f.propose();
+            assertThat(status(f, "dev-1")).isEqualTo("ACTIVE");
+        }
+    }
+
+    @Test
+    @DisplayName("[HC-107] TRUSTED_MANUFACTURERS: a malformed or duplicate entry stops the node instead of being skipped")
+    void manufacturerListParsing() {
+        String key = HexUtils.encode(MAKER.getPublicKey());
+        assertThat(com.hybrid.blockchain.Config.parseManufacturers("acme:" + key + "; other:" + key)).containsOnlyKeys("acme", "other");
+        assertThat(com.hybrid.blockchain.Config.parseManufacturers("")).isEmpty();
+        for (String bad : new String[]{"acme", "acme:zz", ":" + key, "acme:" + key.substring(2), "acme:" + key + ";acme:" + key,
+                "acme:04" + key.substring(2)}) {
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> com.hybrid.blockchain.Config.parseManufacturers(bad))
+                    .as(bad).isInstanceOf(IllegalStateException.class);
+        }
+    }
+
+    @Test
+    @DisplayName("[HC-107] the trust list is genesis state: different lists give different genesis blocks; none trusts nobody")
+    void trustListIsConsensusState() throws Exception {
+        try (LedgerPoCFixture a = new LedgerPoCFixture(trustAcme());
+             LedgerPoCFixture b = new LedgerPoCFixture(Map.of(MFR, new TestKeyPair(10704).getPublicKey()));
+             LedgerPoCFixture none = new LedgerPoCFixture()) {
+            Block ga = a.chain.getChain().get(0), gb = b.chain.getChain().get(0), gn = none.chain.getChain().get(0);
+            assertThat(ga.getHash()).isNotEqualTo(gb.getHash()).isNotEqualTo(gn.getHash());
+
+            none.fund(OWNER.getAddress());
+            none.chain.addTransaction(management(none, provision("dev-1", new TestKeyPair(10703)), none.chain.getNonce(OWNER.getAddress()) + 1));
+            none.propose();
+            assertThat(status(none, "dev-1")).as("no trusted manufacturer: PROVISION has no effect").isEqualTo("NONE");
+        }
+    }
+}

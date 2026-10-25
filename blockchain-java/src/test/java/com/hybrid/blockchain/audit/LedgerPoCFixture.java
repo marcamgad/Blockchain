@@ -46,7 +46,12 @@ final class LedgerPoCFixture implements AutoCloseable {
     LedgerPoCFixture() throws Exception { this(0); }
 
     /** @param pruneMax &gt;0 builds the production PrunedBlockchain (App.java:92, env MAX_BLOCKS). */
-    LedgerPoCFixture(int pruneMax) throws Exception {
+    LedgerPoCFixture(int pruneMax) throws Exception { this(pruneMax, Map.of()); }
+
+    /** [HC-107] A chain whose genesis state trusts {@code manufacturers} (id -> compressed public key). */
+    LedgerPoCFixture(Map<String, byte[]> manufacturers) throws Exception { this(0, manufacturers); }
+
+    private LedgerPoCFixture(int pruneMax, Map<String, byte[]> manufacturers) throws Exception {
         dir = Files.createTempDirectory("audit-ledger-");
         storage = new Storage(dir.toString(), HexUtils.decode("00112233445566778899001122334455"));
         Map<String, byte[]> vs = new LinkedHashMap<>();
@@ -55,6 +60,7 @@ final class LedgerPoCFixture implements AutoCloseable {
         chain = pruneMax > 0
                 ? new com.hybrid.blockchain.PrunedBlockchain(storage, new Mempool(1000), pruneMax, (com.hybrid.blockchain.Consensus) consensus)
                 : new Blockchain(storage, new Mempool(1000), consensus);
+        if (!manufacturers.isEmpty()) chain.setGenesisManufacturers(manufacturers);
         chain.init();
     }
 

@@ -214,6 +214,40 @@ public final class Config {
         return seed;
     }
 
+    /**
+     * [HC-107] The genesis manufacturer trust list, from env/property TRUSTED_MANUFACTURERS:
+     * {@code id:compressedPublicKeyHex[;id:key...]}. Device PROVISION requires the attestation of a
+     * trusted manufacturer, and before this nothing ever added one, so no device could be
+     * registered on a live network. The list becomes part of the genesis state (and so of the
+     * genesis hash): every node of a network must set the same value. Changing it later needs a
+     * consensus-ordered mechanism (governance), not this variable.
+     */
+    public static java.util.Map<String, byte[]> genesisManufacturers() {
+        return parseManufacturers(getEnv("TRUSTED_MANUFACTURERS", ""));
+    }
+
+    /** Parses {@code id:keyHex;...}; a malformed entry stops the node instead of being skipped. */
+    public static java.util.Map<String, byte[]> parseManufacturers(String spec) {
+        java.util.Map<String, byte[]> out = new java.util.TreeMap<>();
+        if (spec == null || spec.isBlank()) return out;
+        for (String entry : spec.split(";")) {
+            if (entry.isBlank()) continue;
+            int colon = entry.indexOf(':');
+            String id = colon > 0 ? entry.substring(0, colon).trim() : "";
+            byte[] key;
+            try {
+                key = colon > 0 ? HexUtils.decode(entry.substring(colon + 1).trim()) : null;
+            } catch (Exception e) {
+                key = null;
+            }
+            if (id.isEmpty() || key == null || key.length != 33 || (key[0] != 2 && key[0] != 3) || out.containsKey(id))
+                throw new IllegalStateException("TRUSTED_MANUFACTURERS: malformed or duplicate entry '" + entry.trim()
+                        + "' (expected id:<33-byte compressed secp256k1 public key, hex>)");
+            out.put(id, key);
+        }
+        return out;
+    }
+
     // ─── Helpers ─────────────────────────────────────────────────────────────
 
     private static String getEnv(String name, String def) {

@@ -96,6 +96,9 @@ public class App {
                 ? new PrunedBlockchain(storage, new Mempool(Config.MEMPOOL_LIMIT), maxBlocks, pbft)
                 : new Blockchain(storage, new Mempool(Config.MEMPOOL_LIMIT), pbft);
 
+        // [HC-107] genesis manufacturer trust list (same on every node; part of the genesis state)
+        blockchain.setGenesisManufacturers(Config.genesisManufacturers());
+
         // 10. Call blockchain.init()
         blockchain.init();
 

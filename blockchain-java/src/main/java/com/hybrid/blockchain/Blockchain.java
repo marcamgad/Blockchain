@@ -38,6 +38,7 @@ public class Blockchain {
     private com.hybrid.blockchain.api.EventBus eventBus;
     private PeerNode peerNode;
     private volatile java.util.function.Consumer<Transaction> txBroadcaster;
+    private java.util.Map<String, byte[]> genesisManufacturers = new java.util.TreeMap<>();
     private long totalMinted = 0;
     /**
      * [HC-024] Storage side effects of the block being applied (receipts, indexes, telemetry,
@@ -83,6 +84,13 @@ public class Blockchain {
     public com.hybrid.blockchain.api.EventBus getEventBus() { return eventBus; }
     public void setEventBus(com.hybrid.blockchain.api.EventBus eventBus) { this.eventBus = eventBus; }
     public void setPeerNode(PeerNode peerNode) { this.peerNode = peerNode; }
+    /**
+     * [HC-107] Manufacturers the genesis state trusts (id -> compressed public key). Applied only
+     * when {@link #init} creates genesis; a chain that already exists keeps the list it has.
+     */
+    public void setGenesisManufacturers(java.util.Map<String, byte[]> manufacturers) {
+        this.genesisManufacturers = new java.util.TreeMap<>(manufacturers);
+    }
     /** [HC-104] how {@link #submitTransaction} gossips a client transaction (the node's PeerNode). */
     public void setTransactionBroadcaster(java.util.function.Consumer<Transaction> broadcaster) { this.txBroadcaster = broadcaster; }
     public DeviceLifecycleManager getDeviceLifecycleManager() { return state.getDeviceLifecycleManager(); }
@@ -234,6 +242,9 @@ public class Blockchain {
             }
 
             log.info("[INIT] Creating genesis block");
+            for (java.util.Map.Entry<String, byte[]> mf : genesisManufacturers.entrySet()) {   // [HC-107]
+                state.getLifecycleManager().registerManufacturer(mf.getKey(), mf.getValue());
+            }
             // [HC-020] deterministic genesis: fixed timestamp and protocol-constant difficulty, so
             // every node started from empty storage computes the same genesis hash
             Block genesis = new Block(0, Config.GENESIS_TIMESTAMP, new ArrayList<>(), "0000000000000000000000000000000000000000000000000000000000000000", Config.INITIAL_DIFFICULTY, state.calculateStateRoot());
