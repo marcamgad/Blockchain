@@ -16,6 +16,7 @@ This stage covers the programme's Phase 0 (baseline) and Phase 1 (IoT theory).
 | [02_IOT_THEORY.md](02_IOT_THEORY.md) | Deployment models A–E, the telemetry data flow step by step, MQTT/CoAP audit, freshness, storage and capacity calculations, consensus assumptions, verdict per model |
 | [03_FINDINGS.md](03_FINDINGS.md) | New findings HC-107 … HC-117, with evidence level and reproduction |
 | [04_TEST_PLAN.md](04_TEST_PLAN.md) | Proposed plan for the Docker IoT laboratory, extreme testing and performance work, in reviewable stages |
+| [05_STAGE2_PROGRESS.md](05_STAGE2_PROGRESS.md) | Stage 2 status: lab built, HC-107 … HC-114 and the new HC-118 fixed (level 2), lab run blocked by the host |
 
 ## Headline
 

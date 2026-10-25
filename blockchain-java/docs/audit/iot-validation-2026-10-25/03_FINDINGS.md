@@ -39,6 +39,8 @@ S4 MAX_BLOCK_SIZE => 2097152 MAX_TRANSACTIONS_PER_BLOCK => 2000 TARGET_BLOCK_TIM
 
 ## HC-107 · P0 for any IoT claim · No device can be registered on a live network
 
+> **Status 2026-10-25: Fixed** (`7ab4fdd`): genesis trust list `TRUSTED_MANUFACTURERS`, part of the genesis state. Regression: `IoTIngressPathTest` (registration through real blocks). Evidence level 2.
+
 **Confidence:** Confirmed. **Evidence level:** 2 (probe P4) and 1 (no caller).
 
 **Evidence:**
@@ -59,6 +61,8 @@ PROVISION → ACTIVATE → TELEMETRY through blocks, never touching state direct
 
 ## HC-108 · P1 · Gateway telemetry is built with fee 0 and rejected from block 1
 
+> **Status 2026-10-25: Fixed** (`11202c8`, with HC-109): fee = max(1, base fee). Regression: `IoTIngressPathTest.gatewayReadingIsIncluded` (failed before with "Fee 0 below baseFee 1").
+
 **Confidence:** Confirmed. **Evidence level:** 2 (P1a, P1b, P5).
 
 **Evidence:**
@@ -72,6 +76,8 @@ before accepting the reading.
 
 ## HC-109 · P1 · Gateway telemetry is ECDSA-only, so production nodes reject it
 
+> **Status 2026-10-25: Fixed** (`11202c8`): hybrid signature with the node ML-DSA key (`security/NodeQuantumKey`). The test asserts `verifyQuantumSignature()` because the suite itself runs with the flag off.
+
 **Confidence:** Confirmed. **Evidence level:** 2 (P5: `verifyQuantumSignature() == false`) and 1.
 
 **Evidence:**
@@ -84,6 +90,8 @@ before accepting the reading.
 - Add a test profile, or a dedicated test class in a forked JVM, that runs the ingress path with `REQUIRE_QUANTUM_SIG=true`.
 
 ## HC-110 · P1 · One telemetry transaction per gateway per block; extra readings are silently lost
+
+> **Status 2026-10-25: Fixed** (`b42668f`): one pending-aware admission rule for every type; the gateway allocates past its pending readings. Regression: `IoTIngressPathTest.severalPendingTransactionsPerSender`. Block validity unchanged.
 
 **Confidence:** Confirmed. **Evidence level:** 2 (P2) and 1.
 
@@ -106,6 +114,8 @@ before accepting the reading.
 
 ## HC-111 · P1 · Default (PUF-enabled) devices cannot use gateway-relayed readings
 
+> **Status 2026-10-25: Fixed** (`1ab5471`, behind `PUF_RELAY_ACTIVATION_HEIGHT = 0`): a `DeviceReading` envelope goes to the relay rule for PUF devices too; forged readings still refused (tested).
+
 **Confidence:** Confirmed. **Evidence level:** 2 (P6).
 
 **Evidence:** PROVISION defaults to `pufEnabled = true` (`Blockchain` `handleIoTAction`,
@@ -120,6 +130,8 @@ before the relayed-reading check is reached.
 
 ## HC-112 · P2 · CoAP `/telemetry` cannot accept a valid reading
 
+> **Status 2026-10-25: Fixed** (`bad53f6`): `/telemetry` requires only `deviceId`. Regression against a live CoAP server in `IoTIngressPathTest`.
+
 **Confidence:** Confirmed. **Evidence level:** 2 (P3) and 1.
 
 **Evidence:** `CoAPAdapter.TelemetryResource` returns 4.00 unless the body has both `deviceId` and
@@ -130,6 +142,8 @@ before the relayed-reading check is reached.
 requirement. Optionally accept a CBOR envelope for constrained devices.
 
 ## HC-113 · P2 · Adapter tests assert nothing about success
+
+> **Status 2026-10-25: Fixed** (`b10bd58`): `handleMessage` returns an outcome the tests assert; C1.6 asserts refusal of unsigned readings. Also found: the weekly-only audit PoC suite had been 29/30 since HC-104; fixed, and CI now runs it on every push (`504d95d`).
 
 **Confidence:** Confirmed. **Evidence level:** 1 (test source).
 
@@ -144,6 +158,8 @@ requirement. Optionally accept a CBOR envelope for constrained devices.
 using the production signature setting.
 
 ## HC-114 · P2 · MQTT ingress: no broker auth/TLS, lost messages, every node subscribes
+
+> **Status 2026-10-25: Fixed** (`b10bd58`): GATEWAY only, persistent session (file persistence, QoS 1, stable client id), retained and redelivered messages dropped, optional credentials, TLS via `ssl://`. Not yet exercised against a live broker (lab run pending).
 
 **Confidence:** Confirmed by code inspection. **Evidence level:** 1.
 
@@ -165,6 +181,8 @@ using the production signature setting.
 
 ## HC-115 · P3 · Manufacturer attestation message is ambiguous
 
+> **Status 2026-10-25: Open** (P3).
+
 **Confidence:** Confirmed. **Evidence level:** 1.
 
 `verifyManufacturerAttestation` (`DeviceLifecycleManager:608`) signs
@@ -176,6 +194,8 @@ manufacturer's signature for one (id, model) split can be reused for another.
 behind an activation height.
 
 ## HC-116 · P3 · `TELEMETRY_BATCH` carries unauthenticated readings
+
+> **Status 2026-10-25: Open** (P3); to be redefined by the stage-2c commitment design.
 
 **Confidence:** Confirmed. **Evidence level:** 2 (B1–B3).
 
@@ -189,6 +209,8 @@ readings (02, §1.4).
 
 ## HC-117 · P2 · No tenant isolation: every device's telemetry is public
 
+> **Status 2026-10-25: Open, by decision.** Authenticating only the telemetry endpoint would be cosmetic: every reading is also in every block, and blocks are public by design. Real confidentiality needs raw readings off-chain with commitments on-chain (stage 2c).
+
 **Confidence:** Confirmed by code inspection. **Evidence level:** 1.
 
 `SecurityConfig:67` permits every `GET /api/**` without authentication, including
@@ -201,6 +223,33 @@ reach any node.
 - authenticate reads;
 - scope device data to the owner and authorized parties;
 - for multi-tenant deployments, keep raw readings off-chain (02, §1.4, B) and put only commitments on-chain.
+
+## HC-118 · P0 (liveness) · A transaction that fails in execution stopped block production
+
+> **Status 2026-10-25: Fixed** (`35a6bb1`). Regression: `FailedCandidateTest`. Found in stage 2b,
+> while writing the end-to-end tests.
+
+**Confidence:** Confirmed. **Evidence level:** 2. Reproduced on commit `e1d8119` through the
+production proposer path: both cases failed with "Invalid state root".
+
+**Evidence:**
+- `createBlock` dropped a candidate whose execution threw *after* it had changed the simulation, but kept those changes. Two examples:
+  - IOT_MANAGEMENT debits the fee and nonce, then the action throws;
+  - a contract call charges its fee, then runs out of gas (`ChargedFailureException`).
+- The block committed to a state root no validator could reproduce.
+- The transaction stayed in the mempool, so every following leader built the same invalid block.
+
+**Impact:**
+- One failing PROVISION stopped the chain. Before HC-107, that was every PROVISION.
+- One out-of-gas contract call did the same.
+- Any funded account could trigger it.
+- The live harness never sent such a transaction, so it never showed up there. The planned lab would have.
+
+**Fix:**
+- A charged failure is included with a FAILED receipt, as `applyBlockInternal` executes it.
+- Any other execution failure rebuilds the simulation from the included transactions, and removes the transaction from the proposer's mempool.
+- Validation failures, such as a future nonce, stay pending.
+- The block validity rule is unchanged.
 
 ---
 
