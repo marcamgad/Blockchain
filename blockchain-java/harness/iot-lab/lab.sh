@@ -23,7 +23,10 @@ echo "[1/5] building the node jar and the lab tools"
 # the lab tool runs from a snapshot of the classes, so rebuilding target/ during a run cannot change it
 rm -rf "$HERE/.labcp"; mkdir -p "$HERE/.labcp"; cp -r "$ROOT/target/classes" "$ROOT/target/test-classes" "$HERE/.labcp/"
 CP="harness/iot-lab/.labcp/test-classes${SEP}harness/iot-lab/.labcp/classes${SEP}$(cat "$ROOT/cp.txt")"
-lab_java() { ( cd "$ROOT" && java -DDEBUG=true -DSTORAGE_AES_KEY="$(rand_hex 16)" -cp "$CP" com.hybrid.blockchain.harness.IoTLabTool "$@" ); }
+# JDK 17 on Windows opens its selectors over AF_UNIX sockets in %TEMP%; on some Windows builds that
+# fails ("Unable to establish loopback connection"). A plain directory avoids it (host issue only).
+UDS="-Djdk.net.unixdomain.tmpdir=$ROOT/target"
+lab_java() { ( cd "$ROOT" && java "$UDS" -DDEBUG=true -DSTORAGE_AES_KEY="$(rand_hex 16)" -cp "$CP" com.hybrid.blockchain.harness.IoTLabTool "$@" ); }
 
 # lab-only keys, generated once: gateway node key, manufacturer key, fleet seed
 if [[ ! -e "$LENV" ]]; then
@@ -118,7 +121,7 @@ VALS="$(IFS=,; echo "${NODES[*]:0:$N}")"
   LAB_COAP="coap://localhost:15690" LAB_FUNDER_KEY="$(get V1_KEY "$ENV")" LAB_GATEWAY_KEY="$(get GW_KEY "$LENV")" \
   LAB_MANUFACTURER_KEY="$(get LAB_MANUFACTURER_KEY "$LENV")" LAB_FLEET_SEED="$(get LAB_FLEET_SEED "$LENV")" \
   LAB_DEVICES="$DEVICES" LAB_OUT="$OUT" LAB_BLOCK_S="$BLOCK_S" \
-  java -DDEBUG=true -DSTORAGE_AES_KEY="$(rand_hex 16)" -cp "$CP" com.hybrid.blockchain.harness.IoTLabTool run ) || echo "lab tool exited with an error (see $OUT)"
+  java "$UDS" -DDEBUG=true -DSTORAGE_AES_KEY="$(rand_hex 16)" -cp "$CP" com.hybrid.blockchain.harness.IoTLabTool run ) || echo "lab tool exited with an error (see $OUT)"
 # L-15: every node (validators AND gateway) holds the same blocks and state roots
 "$PY" "$FI/check.py" --nodes "$(IFS=,; echo "${NODES[*]}")" --phase "L-15 convergence" --out "$OUT" || true
 for c in hc-gw hc-v1; do timeout 20 docker logs --tail 300 "$c" > "${OUT%.jsonl}.$c.log" 2>&1 || true; done

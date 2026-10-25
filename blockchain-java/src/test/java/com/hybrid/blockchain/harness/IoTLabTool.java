@@ -201,9 +201,14 @@ public final class IoTLabTool {
         String ownerAddr = Crypto.deriveAddress(Crypto.derivePublicKey(owner));
 
         String gatewayAddr = Crypto.deriveAddress(Crypto.derivePublicKey(gateway));
-        // 1. funding (ACCOUNT, pending-aware nonces: one block)
-        String f1 = submit(funder, Transaction.Type.ACCOUNT, gatewayAddr, 100_000, null);
-        String f2 = submit(funder, Transaction.Type.ACCOUNT, ownerAddr, 100_000, null);
+        // 1. funding (ACCOUNT, pending-aware nonces: one block). v1 has only its block rewards so far:
+        // give each of the two a third of them (fees are about 1 per transaction)
+        long funds = account(funder).path("balance").asLong();
+        long share = (funds - 4 * baseFee()) / 3;
+        if (share < 4L * devices + 10)
+            record("L-fund-budget", "INFO", "funder balance enough for " + devices + " devices", funds, null);
+        String f1 = submit(funder, Transaction.Type.ACCOUNT, gatewayAddr, share, null);
+        String f2 = submit(funder, Transaction.Type.ACCOUNT, ownerAddr, share, null);
         boolean funded = waitUntil(() -> {
             try {
                 return account(owner).path("balance").asLong() > 0 && account(gateway).path("balance").asLong() > 0;
