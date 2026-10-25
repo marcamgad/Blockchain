@@ -1310,7 +1310,9 @@ public class Blockchain {
             // Enforce block size limit (2 MB)
             int blockBytesUsed = 0;
             validationTimestamp = timestamp;   // [HC-013] validate candidates at the block's time
+            List<String> failedInExecution = new ArrayList<>();   // [HC-118]
             for (Transaction tx : candidateTxs) {
+                boolean executing = false;
                 try {
                     // [HC-025] Block semantics, not mempool semantics. validateTransaction(tx)
                     // computed the expected nonce from the mempool, which contains this very tx, so
@@ -1330,15 +1332,47 @@ public class Blockchain {
                         break;
                     }
 
-                    applyTransactionToState(clonedState, clonedUtxo, tx, nextIndex, timestamp, tempHash, new ArrayList<>());
+                    executing = true;
+                    try {
+                        applyTransactionToState(clonedState, clonedUtxo, tx, nextIndex, timestamp, tempHash, new ArrayList<>());
+                    } catch (ChargedFailureException cf) {
+                        // [HC-118] fee and nonce were charged before execution failed: applyBlockInternal
+                        // executes this tx the same way (FAILED receipt), so it belongs in the block
+                        log.debug("[Blockchain] Candidate tx {} included as a charged failure: {}", tx.getId(), cf.getMessage());
+                    }
                     txsToInclude.add(tx);
                     blockBytesUsed += txSize;
                 } catch (Exception e) {
                     log.debug("[Blockchain] Candidate tx {} validation failed: {}", tx.getId(), e.getMessage());
+                    if (!executing) continue;   // e.g. a future nonce: it may become valid, keep it pending
+                    // a tx that passed validation but cannot be executed would hold its sender's next
+                    // nonce in the mempool forever: drop it (the client resubmits)
+                    failedInExecution.add(tx.getId());
+                    // [HC-118] a candidate can fail after changing the simulation (e.g. IOT_MANAGEMENT
+                    // charges its fee, then the action throws). Dropping it while keeping those changes
+                    // made the block commit to a state root no validator could reproduce, and the tx,
+                    // still in the mempool, made every next proposal invalid too: the chain stopped.
+                    // Rebuild the simulation from the transactions actually included.
+                    AccountState replayState = state.cloneState();
+                    UTXOSet replayUtxo = UTXOSet.fromMap(utxo.toJSON());
+                    replayState.setBlockHeight(nextIndex);
+                    for (Transaction included : txsToInclude) {
+                        try {
+                            applyTransactionToState(replayState, replayUtxo, included, nextIndex, timestamp, tempHash, new ArrayList<>());
+                        } catch (ChargedFailureException charged) {
+                            // as above: charged and included
+                        } catch (Exception replayFailure) {
+                            if (included != simRewardTx) throw new IllegalStateException(
+                                    "[HC-118] re-simulating included tx " + included.getId() + " failed", replayFailure);
+                        }
+                    }
+                    clonedState = replayState;
+                    clonedUtxo = replayUtxo;
                 }
             }
 
             validationTimestamp = 0;
+            for (String id : failedInExecution) mempool.remove(id);   // [HC-118]
             // FIX 12: Do NOT double-credit the miner here.
             // The MINT tx already credited the block reward via applyTransactionToState().
             // The validator fee credit is applied in applyBlockInternal() after block inclusion.

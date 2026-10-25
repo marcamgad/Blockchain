@@ -126,6 +126,20 @@ final class LedgerPoCFixture implements AutoCloseable {
         return amount;
     }
 
+    /**
+     * The production proposer path ({@code App} block loop): {@code createBlock} from the mempool
+     * (which validates and simulates every candidate and skips the invalid ones), signed by
+     * VALIDATORS[0], then committed and applied.
+     */
+    Block propose() throws Exception {
+        TestKeyPair v = VALIDATORS[0];
+        Block b = chain.createBlock(v.getAddress(), 2000);
+        b.setValidatorId(v.getAddress());
+        b.sign(v.getPrivateKey());
+        commitAndApply(b);
+        return b;
+    }
+
     void commitAndApply(Block b) throws Exception {
         consensus.markCommitted(b.getHash(), b.getIndex(), b.getValidatorId());
         chain.applyBlock(b);
