@@ -273,6 +273,13 @@ public final class IoTLabTool {
                 Map.Entry::getKey, Map.Entry::getValue, (x, y) -> x, LinkedHashMap::new)));
         record("L-0 registration", active == devices ? "PASS" : "FAIL", devices + " ACTIVE", active + " ACTIVE", regDetail);
 
+        // a device starts sending once ITS GATEWAY knows it is active: the gateway checks readings
+        // against its own state, which can be a block behind the validators (finding HC-122)
+        long gwWait = System.currentTimeMillis();
+        boolean gwKnows = waitUntil(() -> ids.stream().allMatch(id -> "ACTIVE".equals(deviceStatus(gatewayRest, id))), blockMs * 3);
+        record("L-0 gateway sees the registration", gwKnows ? "PASS" : "FAIL", devices + " ACTIVE on the gateway", gwKnows,
+                Map.of("waitedMs", System.currentTimeMillis() - gwWait));
+
         // 3. readings: half over MQTT, half over CoAP; every device sends one valid reading
         long t0 = System.currentTimeMillis();
         long sendHeight = height(v1);
