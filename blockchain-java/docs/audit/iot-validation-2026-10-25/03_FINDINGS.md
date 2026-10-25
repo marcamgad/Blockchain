@@ -251,6 +251,79 @@ production proposer path: both cases failed with "Invalid state root".
 - Validation failures, such as a future nonce, stay pending.
 - The block validity rule is unchanged.
 
+## HC-119 · P3 · A non-validator node runs the view-change timer and broadcasts VIEW_CHANGE
+
+> **Status 2026-10-25: Open.** Found by the IoT lab run (gateway `hc-gw`).
+
+**Confidence:** Confirmed (live logs). **Evidence level:** 4.
+
+The gateway (`NODE_ROLE=GATEWAY`, not in `VALIDATOR_PUBKEYS`) triggers view changes on its own timer
+and broadcasts signed VIEW_CHANGE messages. Every validator rejects them, with the misleading error
+"Invalid VIEW_CHANGE signature from hb68b701…"; the real reason is that the sender is not a
+validator.
+
+**Impact:** log noise, plus a little wasted verification work per message. No safety impact,
+because validators refuse non-validator votes.
+
+**Remediation:**
+- consensus timers run only on validators;
+- non-validator votes are refused with an explicit reason, before signature verification.
+
+## HC-120 · P1 · MQTT and CoAP of one gateway raced for the same nonce
+
+> **Status 2026-10-25: Fixed** (`9077f1c`). Found by the first lab run on `main` (`20261025T111327Z-N4-D10`, L-1 8/10).
+
+**Confidence:** Confirmed (live, then reproduced 3/3 in `IoTIngressPathTest.concurrentAdaptersShareOneNonceSequence`). **Evidence level:** 4.
+
+**Cause:** each ingress adapter serialized only its own submissions. A CoAP request and an MQTT
+message arriving at the same moment took the same nonce.
+
+**Impact:**
+- The CoAP device got "4.00 Invalid nonce: expected 4 got 3".
+- The MQTT reading was lost silently, after the broker had already been acknowledged.
+
+**Fix:** `Blockchain.submitOwnTransaction` allocates the nonce, builds and submits under one
+node-level lock. The adapters and the evidence listener use it.
+
+## HC-121 · P2 · Out-of-order gossip of one sender's transactions is dropped
+
+> **Status 2026-10-25: Open.** Found by the IoT lab run.
+
+**Confidence:** Confirmed (live logs). **Evidence level:** 4.
+
+**What happens:** mempool admission requires `nonce == next`. The owner's PROVISION transactions,
+submitted in order to v1, reached the gateway in a different order. The gateway refused them with
+"Invalid nonce: expected 1 got 3 … 10" and never relayed them.
+
+**Impact:**
+- A sender's chain of transactions is complete only on the node it was submitted to.
+- If another validator leads, those transactions wait until that node leads; they are not lost.
+- HC-104's propagation is therefore incomplete for chained transactions.
+
+**Remediation:** admit future nonces up to `MAX_NONCE_GAP`. The mempool already bounds that gap
+(`Mempool:311`). Then let block building take only the ready prefix.
+
+## HC-122 · P2 · A gateway that lags behind refuses readings of just-activated devices
+
+> **Status 2026-10-25: Open.** Found by the third lab run on `main` (`20261025T115154Z-N4-D10`, L-1 0/10).
+
+**Confidence:** Confirmed (live). **Evidence level:** 4.
+
+**What happens:** the gateway checks every reading against its own state before relaying it. That
+state is often a block behind the validators.
+- In the run, the readings were sent one second after the validators reported all devices ACTIVE.
+- The gateway (height 9 against 10) had not applied the ACTIVATE block yet, so it refused all ten: "not a valid device-signed reading".
+
+**Impact:**
+- Readings of a device activated in the last block are refused.
+- On MQTT they are lost after the broker was acknowledged: the device has no reason to resend.
+- In production this window is about one block (60 s) after each activation, or longer while the gateway is behind.
+
+**Remediation:** when the device is unknown or not yet active in the gateway's state, keep the
+reading for a bounded window and retry. Example bounds: 2 blocks, at most N readings. Refuse only
+readings that are invalid regardless of state (signature, freshness). The lab now waits for the
+gateway before devices send (`610419c`), which is the realistic order but does not remove the window.
+
 ---
 
 ## Refuted in this stage

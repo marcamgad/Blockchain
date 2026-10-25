@@ -65,3 +65,50 @@ group. The Docker disks on D: do have one, so this is a separate problem.
 git checkout 4d79d34 && harness/iot-lab/lab.sh 4 10     # before: L-0 / L-1 expected FAIL
 git checkout main    && harness/iot-lab/lab.sh 4 10     # after
 ```
+
+## Lab results (2026-10-25, level 3–4)
+
+All runs used the same setup:
+- one laptop running Docker;
+- 4 validators, 1 gateway (`NODE_ROLE=GATEWAY`), an `eclipse-mosquitto:2` broker;
+- 10 synthetic devices: 5 send over MQTT, 5 over CoAP;
+- every reading re-verified on every validator by the spec-written `LabVerifier`, against the device keys the lab generated.
+
+The raw results are in `harness/iot-lab/results/` (not tracked).
+
+| Check | Before: node `4d79d34` (`20261025T105639Z`) | After: `main` (`20261025T120444Z`) |
+|---|---|---|
+| L-fund (gateway and owner funded) | PASS | PASS |
+| L-0 registration (PROVISION + ACTIVATE through blocks) | **FAIL: 0/10.** 9 of 10 PROVISIONs refused "Invalid nonce: expected 1 got 2" (HC-110); the one admitted failed (HC-107) | PASS: 10/10 ACTIVE on every validator, in 2 blocks |
+| Chain liveness after registration | **Halted at height 12.** Block 13 "Invalid state root", then only view changes (HC-118) | blocks every 60 s |
+| L-0 gateway sees the registration | — | PASS (waited 30 s: HC-122 window) |
+| L-1 valid readings, MQTT / CoAP | not reached | PASS 5/5 / 5/5, verified on all 4 validators |
+| L-2 forged signature, L-3 modified payload, L-12 impersonation | not reached | PASS (not included) |
+| L-5 an older reading does not overwrite the newer one | not reached | PASS: every validator reports the first reading (`/devices/{id}/reading`) |
+| L-15 convergence (validators + gateway) | PASS (blocks 0–3) | PASS (blocks 0–10) |
+
+**Defects found in between (all recorded in 03_FINDINGS):**
+
+| Run on `main` | Result | Cause |
+|---|---|---|
+| `111327Z` | L-1 8/10 | HC-120 nonce race between MQTT and CoAP. Fixed `9077f1c` |
+| `113323Z` | L-5 failed | The check tested inclusion instead of the value. Fixed in the lab (`34f54bc`) after adding `GET /devices/{id}/reading` (`de188ec`) |
+| `115154Z` | L-1 0/10 | HC-122: a lagging gateway refuses readings of just-activated devices. Open; the lab now waits for the gateway (`610419c`) |
+
+The logs also showed HC-119 (the gateway runs the view-change timer) and HC-121 (out-of-order
+gossip dropped). Both are open.
+
+**Lab-tool defects (not node behaviour), fixed along the way:**
+- the tool JVM's AF_UNIX selector on this Windows build (`be87a04`);
+- funding amounts larger than v1's balance (`be87a04`);
+- Californium's configuration not registered (`d17b66f`).
+
+**Not yet covered by the lab:**
+- L-4 exact duplicate (covered at level 2 by the MQTT dedup test);
+- L-6 out-of-order policy (needs the sequence-counter design);
+- L-7 revocation, L-8 re-provisioning;
+- L-9 / L-10 / L-11 restarts of the gateway, broker and validator;
+- L-13 tenants (HC-117);
+- L-14 contract action.
+
+These are next.
