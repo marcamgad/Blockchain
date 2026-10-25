@@ -314,6 +314,42 @@ class IoTIngressPathTest {
     }
 
     @Test
+    @DisplayName("[HC-122] a reading for a device the gateway does not know yet is held and relayed once it does")
+    void readingOfNotYetActiveDeviceIsHeld() throws Exception {
+        try (LedgerPoCFixture f = new LedgerPoCFixture(trustAcme())) {
+            f.fund(OWNER.getAddress());
+            f.fund(gatewayAddress());
+            TestKeyPair device = new TestKeyPair(12201), known = new TestKeyPair(12202);
+            register(f, "dev-k", known, false);
+            // dev-h: provisioned, activation still on its way to this gateway (a block behind)
+            f.chain.addTransaction(management(f, provision("dev-h", device, false), f.chain.getNonce(OWNER.getAddress()) + 1));
+            f.propose();
+            com.hybrid.blockchain.api.MQTTAdapter gw = new com.hybrid.blockchain.api.MQTTAdapter(f.chain);
+            long t = System.currentTimeMillis();
+
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> gatewaySubmit(gw, "dev-h", reading("dev-h", device, "8.5", t)))
+                    .isInstanceOf(com.hybrid.blockchain.api.AbstractIoTMessageAdapter.QueuedException.class);
+            assertThat(gw.pendingCount()).isEqualTo(1);
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> gatewaySubmit(gw, "dev-k", reading("dev-k", device, "1", t)))
+                    .as("a known device with a wrong signature is refused at once, not held").isInstanceOf(IllegalArgumentException.class);
+            assertThat(gw.retryPending(System.currentTimeMillis())).as("still not active: nothing relayed").isZero();
+
+            f.chain.addTransaction(management(f, activate("dev-h", device), f.chain.getNonce(OWNER.getAddress()) + 1));
+            f.propose();
+            assertThat(gw.retryPending(System.currentTimeMillis())).isEqualTo(1);
+            assertThat(gw.pendingCount()).isZero();
+            f.propose();
+            assertThat(f.chain.getState().getLatestReading(com.hybrid.blockchain.lifecycle.SensorReadings.sensorId("dev-h"))).isEqualTo(8_500L);
+
+            // a held reading whose device never becomes known is dropped after the window
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> gatewaySubmit(gw, "dev-never", reading("dev-never", device, "1", t)))
+                    .isInstanceOf(com.hybrid.blockchain.api.AbstractIoTMessageAdapter.QueuedException.class);
+            assertThat(gw.retryPending(System.currentTimeMillis() + com.hybrid.blockchain.api.AbstractIoTMessageAdapter.HOLD_WINDOW_MS + 1)).isZero();
+            assertThat(gw.pendingCount()).isZero();
+        }
+    }
+
+    @Test
     @DisplayName("[HC-107] TRUSTED_MANUFACTURERS: a malformed or duplicate entry stops the node instead of being skipped")
     void manufacturerListParsing() {
         String key = HexUtils.encode(MAKER.getPublicKey());

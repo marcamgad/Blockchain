@@ -33,7 +33,7 @@ import java.util.Set;
 public class MQTTAdapter extends AbstractIoTMessageAdapter {
 
     /** What happened to one message (for logs and tests). */
-    public enum Outcome { SUBMITTED, REJECTED, RETAINED_DROPPED, DUPLICATE_DROPPED, IGNORED }
+    public enum Outcome { SUBMITTED, QUEUED, REJECTED, RETAINED_DROPPED, DUPLICATE_DROPPED, IGNORED }
 
     private static final int DEDUP_CAPACITY = 10_000;
     private MqttClient client;
@@ -137,6 +137,10 @@ public class MQTTAdapter extends AbstractIoTMessageAdapter {
                 return Outcome.SUBMITTED;
             }
             return Outcome.IGNORED;
+        } catch (QueuedException q) {
+            // [HC-122] held until this gateway knows the device; a redelivery is still a duplicate
+            log.info("MQTT reading on {} held: {}", topic, q.getMessage());
+            return Outcome.QUEUED;
         } catch (Exception e) {
             // a rejected message may be resent after it becomes valid: forget it
             synchronized (seen) {

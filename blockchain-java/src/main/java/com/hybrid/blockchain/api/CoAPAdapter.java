@@ -166,6 +166,9 @@ public class CoAPAdapter extends AbstractIoTMessageAdapter {
                 String txid = submitDeviceTx(Transaction.Type.TELEMETRY, deviceId, payload);
                 exchange.respond(CoAP.ResponseCode.CREATED, txid);
                 log.info("[CoAP] Telemetry from device {} submitted as tx {}", deviceId, txid);
+            } catch (QueuedException q) {
+                // [HC-122] accepted for relay once this gateway knows the device (no txid yet)
+                exchange.respond(CoAP.ResponseCode.CREATED, "queued: " + q.getMessage());
             } catch (RateLimitedException rle) {
                 exchange.respond(CoAP.ResponseCode.SERVICE_UNAVAILABLE, "Rate limit exceeded");
             } catch (IllegalArgumentException iae) {

@@ -34,6 +34,35 @@ public abstract class AbstractIoTMessageAdapter implements IoTMessageAdapter {
         public RateLimitedException(String message) { super(message); }
     }
 
+    /**
+     * [HC-122] The reading is held, not refused: its device is not (yet) active in this gateway's
+     * state, which can be a block or more behind the validators. It is relayed when the device
+     * becomes known, or dropped after {@link #HOLD_WINDOW_MS}.
+     */
+    public static class QueuedException extends RuntimeException {
+        public QueuedException(String message) { super(message); }
+    }
+
+    /** [HC-122] How long a reading of a not-yet-known device is held (two block times). */
+    public static final long HOLD_WINDOW_MS = 2 * Config.TARGET_BLOCK_TIME_MS;
+    /** [HC-122] Bound on held readings (memory; unknown device ids cost a slot each). */
+    static final int MAX_HELD = 1000;
+
+    private static final class Held {
+        final String deviceId;
+        final byte[] payload;
+        final long deadline;
+
+        Held(String deviceId, byte[] payload, long deadline) {
+            this.deviceId = deviceId;
+            this.payload = payload;
+            this.deadline = deadline;
+        }
+    }
+
+    private final java.util.ArrayDeque<Held> held = new java.util.ArrayDeque<>();
+    private volatile java.util.concurrent.ScheduledExecutorService retrier;
+
     protected AbstractIoTMessageAdapter(Blockchain blockchain) {
         // Generous burst (apiLimiter: 200 burst, 100/min) — protects against floods
         // without tripping on normal device cadence.
@@ -93,12 +122,89 @@ public abstract class AbstractIoTMessageAdapter implements IoTMessageAdapter {
         if (type == Transaction.Type.TELEMETRY) {
             com.hybrid.blockchain.lifecycle.DeviceReading reading =
                     com.hybrid.blockchain.lifecycle.DeviceReading.parse(payload);
-            if (reading == null || !reading.verify(blockchain.getState(), deviceId, System.currentTimeMillis())) {
+            if (reading == null) {
+                throw new IllegalArgumentException("Telemetry for " + deviceId
+                        + " is not a valid device-signed reading (see DeviceReading)");
+            }
+            if (!deviceKnown(deviceId)) {   // [HC-122] this gateway may not have synced the activation yet
+                hold(deviceId, payload);
+                throw new QueuedException("Device " + deviceId + " is not active on this gateway yet: reading held for up to "
+                        + HOLD_WINDOW_MS / 1000 + " s");
+            }
+            if (!reading.verify(blockchain.getState(), deviceId, System.currentTimeMillis())) {
                 throw new IllegalArgumentException("Telemetry for " + deviceId
                         + " is not a valid device-signed reading (see DeviceReading)");
             }
         }
+        return relay(type, deviceId, payload);
+    }
 
+    /** [HC-122] True if the device is ACTIVE with a registered key in this node's state. */
+    private boolean deviceKnown(String deviceId) {
+        return com.hybrid.blockchain.lifecycle.DeviceReading.registeredKey(blockchain.getState(), deviceId) != null
+                && blockchain.getState().getLifecycleManager().isDeviceOperational(deviceId);
+    }
+
+    private synchronized void hold(String deviceId, byte[] payload) {
+        if (held.size() >= MAX_HELD) {
+            throw new RateLimitedException("Too many readings held for devices this gateway does not know yet");
+        }
+        held.addLast(new Held(deviceId, payload, System.currentTimeMillis() + HOLD_WINDOW_MS));
+        if (retrier == null) {
+            retrier = java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread t = new Thread(r, "iot-held-readings");
+                t.setDaemon(true);
+                return t;
+            });
+            retrier.scheduleWithFixedDelay(() -> {
+                try {
+                    retryPending(System.currentTimeMillis());
+                } catch (Throwable t) {   // keep the periodic task alive
+                    log.warn("Retrying held readings failed: {}", t.getMessage());
+                }
+            }, 5, 5, java.util.concurrent.TimeUnit.SECONDS);
+        }
+    }
+
+    /** [HC-122] Number of readings currently held. */
+    public synchronized int pendingCount() {
+        return held.size();
+    }
+
+    /**
+     * [HC-122] Relays the held readings whose device is now known, drops the ones past their window.
+     * Called every 5 s, and by tests with an explicit time.
+     *
+     * @return how many readings were relayed
+     */
+    public synchronized int retryPending(long nowMs) {
+        int relayed = 0;
+        for (java.util.Iterator<Held> it = held.iterator(); it.hasNext(); ) {
+            Held h = it.next();
+            if (nowMs > h.deadline) {
+                log.warn("Dropping held reading of {}: the device did not become active within {} s", h.deviceId, HOLD_WINDOW_MS / 1000);
+                it.remove();
+                continue;
+            }
+            if (!deviceKnown(h.deviceId)) continue;
+            it.remove();
+            try {
+                com.hybrid.blockchain.lifecycle.DeviceReading r = com.hybrid.blockchain.lifecycle.DeviceReading.parse(h.payload);
+                if (r == null || !r.verify(blockchain.getState(), h.deviceId, System.currentTimeMillis())) {
+                    log.warn("Dropping held reading of {}: not a valid device-signed reading", h.deviceId);
+                    continue;
+                }
+                relay(Transaction.Type.TELEMETRY, h.deviceId, h.payload);
+                relayed++;
+            } catch (Exception e) {
+                log.warn("Dropping held reading of {}: {}", h.deviceId, e.getMessage());
+            }
+        }
+        return relayed;
+    }
+
+    /** Builds, signs and submits the node-signed transaction carrying a checked device message. */
+    private String relay(Transaction.Type type, String deviceId, byte[] payload) throws Exception {
         // [HC-004] The sender must be the address of the key that signs. It used to be
         // Config.NODE_ID ("node-<millis>"), which is not an address, so Transaction.verify()
         // failed for every MQTT/CoAP reading and all IoT ingress was rejected.
