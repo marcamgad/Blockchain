@@ -481,6 +481,11 @@ public class AccountState {
         return v == null ? com.hybrid.blockchain.lifecycle.SensorReadings.NO_READING : v;
     }
 
+    /** [HC-097] Time of the latest recorded reading for a sensor, or null if none. */
+    public Long getLatestReadingTime(long sensorId) {
+        return sensorReadingTimes.get(sensorId);
+    }
+
     /** [HC-058] Records a device-authenticated reading (called only by the TELEMETRY transition). */
     public void recordReading(long sensorId, long milliValue) {
         sensorReadings.put(sensorId, milliValue);

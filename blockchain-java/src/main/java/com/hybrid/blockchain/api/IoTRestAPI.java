@@ -708,6 +708,31 @@ public class IoTRestAPI {
     // ============================================
     // Phase 6: Device Telemetry
     // ============================================
+    /**
+     * The device's contract-visible value (what a contract reads through SensorReadings) and the
+     * time of that reading, so a client can check that a late or replayed reading did not overwrite
+     * a newer one (HC-097). 404 if no device-authenticated numeric reading was ever recorded.
+     */
+    @GetMapping("/devices/{deviceId}/reading")
+    public ResponseEntity<?> getDeviceReading(@PathVariable("deviceId") String deviceId) {
+        blockchainLock.readLock().lock();
+        try {
+            long sensor = com.hybrid.blockchain.lifecycle.SensorReadings.sensorId(deviceId);
+            long value = blockchain.getState().getLatestReading(sensor);
+            if (value == com.hybrid.blockchain.lifecycle.SensorReadings.NO_READING)
+                return ResponseEntity.status(404).body(Map.of("error", "no reading recorded for " + deviceId));
+            Map<String, Object> out = new java.util.LinkedHashMap<>();
+            out.put("deviceId", deviceId);
+            out.put("milliValue", value);
+            Long time = blockchain.getState().getLatestReadingTime(sensor);
+            out.put("readingTime", time);
+            out.put("height", blockchain.getHeight());
+            return ResponseEntity.ok(out);
+        } finally {
+            blockchainLock.readLock().unlock();
+        }
+    }
+
     @GetMapping("/devices/{deviceId}/telemetry")
     public ResponseEntity<?> getDeviceTelemetry(@PathVariable("deviceId") String deviceId, @RequestParam(value = "fromBlock", defaultValue = "0") int fromBlock, @RequestParam(value = "toBlock", defaultValue = "-1") int toBlock) {
         blockchainLock.readLock().lock();
