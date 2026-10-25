@@ -182,7 +182,7 @@ public class CoAPMQTTIntegrationTest {
     // ────────────────────────────────────────────────────────────────────────────
 
     @Test
-    @DisplayName("C1.6 — CoAP POST /telemetry with valid JSON returns 2.01 CREATED")
+    @DisplayName("C1.6 — CoAP POST /telemetry with an UNSIGNED reading is refused with 4.00 (HC-113)")
     void testCoapTelemetryPost() throws Exception {
         Map<String, Object> body = new HashMap<>();
         body.put("deviceId", "sensor-coap-01");
@@ -194,12 +194,12 @@ public class CoAPMQTTIntegrationTest {
         CoapResponse resp = client.post(json, MediaTypeRegistry.APPLICATION_JSON);
 
         assertThat(resp).isNotNull();
-        // May be CREATED (2.01) or INTERNAL_SERVER_ERROR (5.00) depending on signature
-        // config.
-        // The important invariant: it MUST NOT be NOT_IMPLEMENTED (5.01) any more.
-        assertThat(resp.getCode())
-                .as("TelemetryResource must no longer return NOT_IMPLEMENTED")
-                .isNotEqualTo(CoAP.ResponseCode.NOT_IMPLEMENTED);
+        // [HC-113] this test used to accept any code except 5.01, so it passed while CoAP could not
+        // accept any reading at all (HC-112). A reading must be signed by the device (HC-013):
+        // this unsigned body is refused. Acceptance of a signed reading, end to end through a
+        // block, is tested in audit/IoTIngressPathTest.
+        assertThat(resp.getCode()).isEqualTo(CoAP.ResponseCode.BAD_REQUEST);
+        assertThat(resp.getResponseText()).contains("device-signed");
     }
 
     // ════════════════════════════════════════════════════════════════════════════
@@ -213,7 +213,7 @@ public class CoAPMQTTIntegrationTest {
     }
 
     @Test
-    @DisplayName("M1.1 — MQTT /mgmt topic routes to submitIOTTransaction without exception")
+    @DisplayName("M1.1 — MQTT /mgmt: a message that is not an owner-signed transaction is rejected (HC-064, HC-113)")
     void testMqttMgmtRouting() throws Exception {
         MQTTAdapter adapter = buildAdapter();
         Map<String, Object> payload = new HashMap<>();
@@ -221,13 +221,12 @@ public class CoAPMQTTIntegrationTest {
         payload.put("deviceId", "dev-001");
         String json = MAPPER.writeValueAsString(payload);
 
-        // Invoke private handleMessage via reflection
-        assertThatCode(() -> invokeHandleMessage(adapter, "blockchain/iot/dev-001/mgmt", json))
-                .doesNotThrowAnyException();
+        // [HC-113] the handler never throws, so "no exception" asserted nothing: assert the outcome
+        assertThat(invokeHandleMessage(adapter, "blockchain/iot/dev-001/mgmt", json)).isEqualTo(MQTTAdapter.Outcome.REJECTED);
     }
 
     @Test
-    @DisplayName("M1.2 — MQTT /telemetry topic routes to submitTelemetryTransaction without exception")
+    @DisplayName("M1.2 — MQTT /telemetry: an unsigned reading is rejected; retained and duplicate messages are dropped (HC-113, HC-114)")
     void testMqttTelemetryRouting() throws Exception {
         MQTTAdapter adapter = buildAdapter();
         Map<String, Object> payload = new HashMap<>();
@@ -235,8 +234,11 @@ public class CoAPMQTTIntegrationTest {
         payload.put("temperature", 37.2);
         String json = MAPPER.writeValueAsString(payload);
 
-        assertThatCode(() -> invokeHandleMessage(adapter, "blockchain/iot/sensor-001/telemetry", json))
-                .doesNotThrowAnyException();
+        assertThat(invokeHandleMessage(adapter, "blockchain/iot/sensor-001/telemetry", json)).isEqualTo(MQTTAdapter.Outcome.REJECTED);
+        // a rejected message is forgotten (it may become valid), so it is rejected again, not deduplicated
+        assertThat(invokeHandleMessage(adapter, "blockchain/iot/sensor-001/telemetry", json)).isEqualTo(MQTTAdapter.Outcome.REJECTED);
+        assertThat(invokeHandleMessage(adapter, "blockchain/iot/sensor-001/telemetry", json, true))
+                .as("retained: a stored message replayed on every reconnect").isEqualTo(MQTTAdapter.Outcome.RETAINED_DROPPED);
     }
 
     @Test
@@ -258,7 +260,8 @@ public class CoAPMQTTIntegrationTest {
         System.setProperty("MQTT_BROKER_URL", "tcp://localhost:19999");
         try {
             MQTTAdapter adapter = new MQTTAdapter(mockChain);
-            assertThatCode(adapter::start).doesNotThrowAnyException();
+            // start(true): ingress runs on GATEWAY nodes only (HC-114); force it to reach the broker
+            assertThatCode(() -> adapter.start(true)).doesNotThrowAnyException();
         } finally {
             if (original == null) {
                 System.clearProperty("MQTT_BROKER_URL");
@@ -286,11 +289,16 @@ public class CoAPMQTTIntegrationTest {
      * method
      * on the given {@link MQTTAdapter} instance via reflection.
      */
-    private static void invokeHandleMessage(MQTTAdapter adapter, String topic, String payload)
+    private static MQTTAdapter.Outcome invokeHandleMessage(MQTTAdapter adapter, String topic, String payload)
             throws Exception {
-        Method m = MQTTAdapter.class.getDeclaredMethod("handleMessage", String.class, String.class);
+        return invokeHandleMessage(adapter, topic, payload, false);
+    }
+
+    private static MQTTAdapter.Outcome invokeHandleMessage(MQTTAdapter adapter, String topic, String payload, boolean retained)
+            throws Exception {
+        Method m = MQTTAdapter.class.getDeclaredMethod("handleMessage", String.class, byte[].class, boolean.class);
         m.setAccessible(true);
-        m.invoke(adapter, topic, payload);
+        return (MQTTAdapter.Outcome) m.invoke(adapter, topic, payload.getBytes(java.nio.charset.StandardCharsets.UTF_8), retained);
     }
 
     /**

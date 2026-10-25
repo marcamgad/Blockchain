@@ -246,6 +246,28 @@ class IoTIngressPathTest {
     }
 
     @Test
+    @DisplayName("[HC-114] MQTT: a redelivered reading is relayed once; a retained one is not relayed")
+    void mqttDropsRedeliveriesAndRetained() throws Exception {
+        try (LedgerPoCFixture f = new LedgerPoCFixture(trustAcme())) {
+            f.fund(OWNER.getAddress());
+            f.fund(gatewayAddress());
+            TestKeyPair device = new TestKeyPair(11401);
+            register(f, "dev-14", device, false);
+            com.hybrid.blockchain.api.MQTTAdapter mqtt = new com.hybrid.blockchain.api.MQTTAdapter(f.chain);
+            java.lang.reflect.Method h = com.hybrid.blockchain.api.MQTTAdapter.class
+                    .getDeclaredMethod("handleMessage", String.class, byte[].class, boolean.class);
+            h.setAccessible(true);
+            byte[] r = reading("dev-14", device, "4.0", System.currentTimeMillis());
+            String topic = "blockchain/iot/dev-14/telemetry";
+            assertThat(h.invoke(mqtt, topic, r, false)).isEqualTo(com.hybrid.blockchain.api.MQTTAdapter.Outcome.SUBMITTED);
+            assertThat(h.invoke(mqtt, topic, r, false)).as("QoS 1 redelivery").isEqualTo(com.hybrid.blockchain.api.MQTTAdapter.Outcome.DUPLICATE_DROPPED);
+            assertThat(h.invoke(mqtt, topic, reading("dev-14", device, "4.1", System.currentTimeMillis()), true))
+                    .isEqualTo(com.hybrid.blockchain.api.MQTTAdapter.Outcome.RETAINED_DROPPED);
+            assertThat(f.propose().getTransactions().stream().filter(t -> t.getType() == Transaction.Type.TELEMETRY).count()).isEqualTo(1);
+        }
+    }
+
+    @Test
     @DisplayName("[HC-107] TRUSTED_MANUFACTURERS: a malformed or duplicate entry stops the node instead of being skipped")
     void manufacturerListParsing() {
         String key = HexUtils.encode(MAKER.getPublicKey());

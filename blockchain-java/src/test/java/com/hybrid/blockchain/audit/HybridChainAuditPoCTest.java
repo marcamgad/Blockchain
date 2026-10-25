@@ -326,11 +326,11 @@ public class HybridChainAuditPoCTest {
         Mockito.when(chain.getNonce(Mockito.anyString())).thenReturn(0L);
         MQTTAdapter adapter = new MQTTAdapter(chain);
 
-        Method handle = MQTTAdapter.class.getDeclaredMethod("handleMessage", String.class, String.class);
+        Method handle = MQTTAdapter.class.getDeclaredMethod("handleMessage", String.class, byte[].class, boolean.class);
         handle.setAccessible(true);
         // [HC-064] an unsigned management message is no longer turned into a node-signed tx
-        handle.invoke(adapter, "blockchain/iot/sensor-7/mgmt", "{\"deviceId\":\"sensor-7\",\"action\":\"RESUME\"}");
-        Mockito.verify(chain, Mockito.never()).addTransaction(Mockito.any());
+        handle.invoke(adapter, "blockchain/iot/sensor-7/mgmt", "{\"deviceId\":\"sensor-7\",\"action\":\"RESUME\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8), false);
+        Mockito.verify(chain, Mockito.never()).submitTransaction(Mockito.any());   // [HC-104] ingress submits (admit + gossip)
 
         // management now arrives as a transaction signed by the owner, and is relayed as-is
         TestKeyPair owner = new TestKeyPair(7004);
@@ -339,10 +339,10 @@ public class HybridChainAuditPoCTest {
                 .data("{\"deviceId\":\"sensor-7\",\"action\":\"RESUME\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8))
                 .sign(owner.getPrivateKey(), owner.getPublicKey());
         Mockito.when(chain.deserializeTransaction(Mockito.any())).thenReturn(signed);
-        handle.invoke(adapter, "blockchain/iot/sensor-7/mgmt", "{\"signed\":true}");
+        handle.invoke(adapter, "blockchain/iot/sensor-7/mgmt", "{\"signed\":true}".getBytes(java.nio.charset.StandardCharsets.UTF_8), false);
 
         ArgumentCaptor<Transaction> captor = ArgumentCaptor.forClass(Transaction.class);
-        Mockito.verify(chain).addTransaction(captor.capture());
+        Mockito.verify(chain).submitTransaction(captor.capture());
         Transaction tx = captor.getValue();
         System.out.printf("[HC-004] ingress tx from=%s verify()=%s%n", tx.getFrom(), tx.verify());
 
