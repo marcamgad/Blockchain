@@ -589,6 +589,10 @@ public class Blockchain {
                             if (record.getOwner() != null && record.getOwner().equals(tx.getFrom())) {
                                 authorized = true;
                             } else {
+                                // [HC-111] a device-signed envelope is checked by the relay rule below,
+                                // whatever the device's PUF setting
+                                final boolean relayedEnvelope = state.getBlockHeight() >= Config.PUF_RELAY_ACTIVATION_HEIGHT
+                                        && com.hybrid.blockchain.lifecycle.DeviceReading.parse(tx.getData()) != null;
                                 // Check if sender is the device itself (from its DID public key)
                                 try {
                                     com.hybrid.blockchain.identity.DecentralizedIdentifier didDoc = ssi.resolveDID(did);
@@ -597,7 +601,7 @@ public class Blockchain {
                                         byte[] pkBytes = com.hybrid.blockchain.HexUtils.decode(pkHex);
 
                                         // [PHASE-1] P1-C: PUF-ZKP verification
-                                        if (record.getPufNullifier() != null) {
+                                        if (record.getPufNullifier() != null && !relayedEnvelope) {
                                             com.hybrid.blockchain.privacy.ZKProofSystem.OwnershipProof proof =
                                                 MAPPER.readValue(tx.getData(), com.hybrid.blockchain.privacy.ZKProofSystem.OwnershipProof.class);
 
@@ -616,7 +620,7 @@ public class Blockchain {
                                             // If we reached here, ZKP is valid
                                             authorized = true;
                                         } else {
-                                            // Non-PUF device: traditional address check
+                                            // the device itself is the sender (non-PUF, or a relayed envelope, checked below)
                                             String deviceAddr = com.hybrid.blockchain.Crypto.deriveAddress(pkBytes);
                                             if (deviceAddr.equals(tx.getFrom())) {
                                                 authorized = true;
@@ -624,7 +628,7 @@ public class Blockchain {
                                         }
                                     }
                                 } catch (Exception e) {
-                                    if (record.getPufNullifier() != null) {
+                                    if (record.getPufNullifier() != null && !relayedEnvelope) {
                                         // Rethrow specific ZKP failures for PUF devices
                                         throw new Exception("TELEMETRY rejected: " + e.getMessage());
                                     }

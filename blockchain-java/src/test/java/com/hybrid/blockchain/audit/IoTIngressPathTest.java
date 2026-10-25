@@ -158,6 +158,32 @@ class IoTIngressPathTest {
     }
 
     @Test
+    @DisplayName("[HC-111] a device provisioned with the default (PUF on) can send gateway-relayed readings")
+    void defaultPufDeviceCanRelay() throws Exception {
+        try (LedgerPoCFixture f = new LedgerPoCFixture(trustAcme())) {
+            f.fund(OWNER.getAddress());
+            f.fund(gatewayAddress());
+            TestKeyPair device = new TestKeyPair(11101);
+            register(f, "dev-11", device, null);   // PROVISION without "pufEnabled": the production default
+            assertThat(f.chain.getState().getLifecycleManager().getDeviceRecord("dev-11").getPufNullifier()).as("PUF is on").isNotNull();
+
+            com.hybrid.blockchain.api.MQTTAdapter gw = new com.hybrid.blockchain.api.MQTTAdapter(f.chain);
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> gatewaySubmit(gw, "dev-11",
+                    reading("dev-11", new TestKeyPair(11102), "99", System.currentTimeMillis())))
+                    .as("skipping the PUF gate does not skip the device signature").hasMessageContaining("device-signed");
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> f.chain.validateTransaction(new Transaction.Builder()
+                    .type(Transaction.Type.TELEMETRY).from(gatewayAddress()).to("dev-11").fee(5).nonce(f.chain.getNonce(gatewayAddress()) + 1)
+                    .data(reading("dev-11", new TestKeyPair(11102), "99", System.currentTimeMillis()))
+                    .sign(com.hybrid.blockchain.Config.getNodePrivateKey(), Crypto.derivePublicKey(com.hybrid.blockchain.Config.getNodePrivateKey()))))
+                    .as("validators refuse it too").hasMessageContaining("not authorized");
+            String txid = gatewaySubmit(gw, "dev-11", reading("dev-11", device, "7.25", System.currentTimeMillis()));
+            assertThat(f.propose().getTransactions()).anyMatch(t -> t.getId().equals(txid));
+            assertThat(f.chain.getState().getLatestReading(com.hybrid.blockchain.lifecycle.SensorReadings.sensorId("dev-11")))
+                    .isEqualTo(7_250L);
+        }
+    }
+
+    @Test
     @DisplayName("[HC-107] TRUSTED_MANUFACTURERS: a malformed or duplicate entry stops the node instead of being skipped")
     void manufacturerListParsing() {
         String key = HexUtils.encode(MAKER.getPublicKey());

@@ -83,6 +83,13 @@ public final class Config {
     public static final long QUORUM_SAME_VIEW_ACTIVATION_HEIGHT = 0L;
 
     /**
+     * [HC-111] From this height a device-signed DeviceReading relayed by a gateway is accepted for a
+     * PUF-enabled device too (the PUF ownership proof becomes an alternative, not a gate). Before,
+     * every PUF device (PROVISION's default) rejected relayed readings. 0 = every new network.
+     */
+    public static final long PUF_RELAY_ACTIVATION_HEIGHT = 0L;
+
+    /**
      * [O-6] Protocol constant (not an environment flag: a per-node setting would change validity).
      * PRIVATE_TRANSFER moves no value, so it is rejected. Consensus rule: a chain that already
      * contains PRIVATE_TRANSFER transactions cannot be replayed by nodes with this rule.
