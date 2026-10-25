@@ -308,6 +308,25 @@ public class Blockchain {
         return next;
     }
 
+    private final Object ownTxLock = new Object();
+
+    /**
+     * [HC-120] Submits a transaction this NODE signs itself (gateway-relayed readings, equivocation
+     * evidence): allocates the sender's next nonce, builds and submits it as one step. Each ingress
+     * adapter used to serialize only its own submissions, so MQTT and CoAP relaying at the same
+     * moment took the same nonce and one reading was refused (lost silently on MQTT; found by the
+     * IoT lab run of 2026-10-25).
+     *
+     * @param build builds and signs the transaction for the given nonce
+     */
+    public Transaction submitOwnTransaction(String sender, java.util.function.LongFunction<Transaction> build) throws Exception {
+        synchronized (ownTxLock) {
+            Transaction tx = build.apply(nextNonce(sender));
+            submitTransaction(tx);
+            return tx;
+        }
+    }
+
     /**
      * [HC-110] Mempool admission: the nonce must follow the sender's committed nonce AND its pending
      * transactions. Only ACCOUNT did this; every other type (TELEMETRY, IOT_MANAGEMENT, CONTRACT,

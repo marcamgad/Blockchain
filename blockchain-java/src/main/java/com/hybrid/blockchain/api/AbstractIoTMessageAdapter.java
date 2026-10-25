@@ -105,14 +105,15 @@ public abstract class AbstractIoTMessageAdapter implements IoTMessageAdapter {
         BigInteger privKey = Config.getNodePrivateKey();   // throws if no node key: unsigned txs are never valid
         byte[] pubKey = Crypto.derivePublicKey(privKey);
         String nodeAddr = Crypto.deriveAddress(pubKey);
-        // [HC-110] past this gateway's pending readings too (submission is synchronized)
-        long nonce = blockchain.nextNonce(nodeAddr);
+
         // [HC-108] the fee: built with none, every relayed reading was rejected once the base fee
         // reached its floor of 1 (after the first block)
         // [HC-109] hybrid-signed: ECDSA-only transactions are invalid under the default
         // REQUIRE_QUANTUM_SIG=true, so production nodes rejected every relayed reading
         java.security.KeyPair pq = com.hybrid.blockchain.security.NodeQuantumKey.get();
-        Transaction tx = new Transaction.Builder()
+        // [HC-110][HC-120] the node's next nonce (past its pending transactions), allocated and
+        // submitted as one step across ALL of this node's adapters; [HC-104] admitted and gossiped
+        Transaction tx = blockchain.submitOwnTransaction(nodeAddr, nonce -> new Transaction.Builder()
                 .type(type)
                 .from(nodeAddr)
                 .to(deviceId)
@@ -120,9 +121,7 @@ public abstract class AbstractIoTMessageAdapter implements IoTMessageAdapter {
                 .fee(Math.max(1, blockchain.getCurrentBaseFee()))
                 .data(payload)
                 .nonce(nonce)
-                .signHybrid(privKey, pubKey, pq.getPrivate(), pq.getPublic());
-
-        blockchain.submitTransaction(tx);   // [HC-104] admit and gossip
+                .signHybrid(privKey, pubKey, pq.getPrivate(), pq.getPublic()));
         log.info("Submitted {} tx {} for device {}", type, tx.getTxid(), deviceId);
         return tx.getTxid();
     }

@@ -117,9 +117,14 @@ public class App {
         final java.security.KeyPair nodeMldsa = com.hybrid.blockchain.security.NodeQuantumKey.get();
         pbft.setEvidenceListener(ev -> {
             try {
-                Transaction tx = com.hybrid.blockchain.consensus.EvidenceTransactions.build(ev, privKey, nodeMldsa,
-                        blockchain.getNonce(nodeId) + 1, Math.max(1, blockchain.getCurrentBaseFee()));
-                blockchain.submitTransaction(tx);
+                Transaction tx = blockchain.submitOwnTransaction(nodeId, nonce -> {   // [HC-120]
+                    try {
+                        return com.hybrid.blockchain.consensus.EvidenceTransactions.build(ev, privKey, nodeMldsa,
+                                nonce, Math.max(1, blockchain.getCurrentBaseFee()));
+                    } catch (Exception e) {
+                        throw new IllegalStateException(e);
+                    }
+                });
                 log.warn("[SLASH] Submitted equivocation evidence against {} as tx {}", ev.validatorId, tx.getTxid());
             } catch (Exception e) {
                 log.warn("[SLASH] Could not submit evidence against {}: {}", ev.validatorId, e.getMessage());

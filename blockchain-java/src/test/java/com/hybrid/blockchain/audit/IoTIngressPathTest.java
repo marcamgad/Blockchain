@@ -268,6 +268,52 @@ class IoTIngressPathTest {
     }
 
     @Test
+    @DisplayName("[HC-120] MQTT and CoAP relaying at the same moment do not lose readings to a nonce race")
+    void concurrentAdaptersShareOneNonceSequence() throws Exception {
+        try (LedgerPoCFixture f = new LedgerPoCFixture(trustAcme())) {
+            f.fund(OWNER.getAddress());
+            f.fund(gatewayAddress());
+            int devices = 6;
+            TestKeyPair[] keys = new TestKeyPair[devices];
+            long n = f.chain.getNonce(OWNER.getAddress());
+            for (int i = 0; i < devices; i++) {
+                keys[i] = new TestKeyPair(12001 + i);
+                f.chain.addTransaction(management(f, provision("dev-r" + i, keys[i], false), ++n));
+            }
+            f.propose();
+            for (int i = 0; i < devices; i++) f.chain.addTransaction(management(f, activate("dev-r" + i, keys[i]), ++n));
+            f.propose();
+
+            // two transports of one gateway node, as in a live gateway (found by the IoT lab run of 2026-10-25)
+            com.hybrid.blockchain.api.AbstractIoTMessageAdapter mqtt = new com.hybrid.blockchain.api.MQTTAdapter(f.chain);
+            com.hybrid.blockchain.api.AbstractIoTMessageAdapter coap = new com.hybrid.blockchain.api.CoAPAdapter(f.chain, 0);
+            java.util.concurrent.CountDownLatch go = new java.util.concurrent.CountDownLatch(1);
+            java.util.List<String> errors = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+            java.util.List<Thread> threads = new java.util.ArrayList<>();
+            long t = System.currentTimeMillis();
+            for (int i = 0; i < devices; i++) {
+                final int d = i;
+                final com.hybrid.blockchain.api.AbstractIoTMessageAdapter via = (i % 2 == 0) ? mqtt : coap;
+                Thread th = new Thread(() -> {
+                    try {
+                        go.await();
+                        gatewaySubmit(via, "dev-r" + d, reading("dev-r" + d, keys[d], d + ".5", t + d));
+                    } catch (Exception e) {
+                        errors.add("dev-r" + d + ": " + e.getMessage());
+                    }
+                });
+                th.start();
+                threads.add(th);
+            }
+            go.countDown();
+            for (Thread th : threads) th.join(30_000);
+            assertThat(errors).as("no reading refused").isEmpty();
+            Block b = f.propose();
+            assertThat(b.getTransactions().stream().filter(x -> x.getType() == Transaction.Type.TELEMETRY).count()).isEqualTo(devices);
+        }
+    }
+
+    @Test
     @DisplayName("[HC-107] TRUSTED_MANUFACTURERS: a malformed or duplicate entry stops the node instead of being skipped")
     void manufacturerListParsing() {
         String key = HexUtils.encode(MAKER.getPublicKey());
