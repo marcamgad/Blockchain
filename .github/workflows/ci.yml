@@ -36,6 +36,10 @@ jobs:
       # JWT_SECRET must stay unset: JwtSecretPolicyTest checks the fail-closed default
       - name: mvn verify
         run: mvn -B -ntp verify
+      # each audit PoC asserts the CORRECT behaviour: a failure means a fixed finding came back.
+      # It ran weekly only, and was red for days after HC-104 without anyone noticing (11 s).
+      - name: audit PoC suite
+        run: mvn -B -ntp test -Dtest=HybridChainAuditPoCTest -Daudit.excluded=none -Djacoco.skip=true -Dsurefire.failIfNoSpecifiedTests=false
       - name: Keep test and coverage reports
         if: always()
         uses: actions/upload-artifact@v7
