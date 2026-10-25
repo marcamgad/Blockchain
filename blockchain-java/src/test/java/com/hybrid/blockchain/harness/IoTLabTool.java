@@ -314,7 +314,7 @@ public final class IoTLabTool {
         attacks.put("L-2 forged signature", DeviceReading.sign(target, okPayload, t0 + 50_000, wrongKey).toJson());
         String mod = new String(DeviceReading.sign(target, okPayload, t0 + 51_000, keys.get(target)).toJson(), StandardCharsets.UTF_8);
         attacks.put("L-3 modified payload", mod.replace(HexUtils.encode(okPayload), HexUtils.encode("{\"value\":0.1,\"synthetic\":true}".getBytes(StandardCharsets.UTF_8))).getBytes(StandardCharsets.UTF_8));
-        attacks.put("L-5 stale (older than the accepted one)", DeviceReading.sign(target, okPayload, t0 - 120_000, keys.get(target)).toJson());
+        byte[] stale = DeviceReading.sign(target, okPayload, t0 - 120_000, keys.get(target)).toJson();
         if (devices > 1)
             attacks.put("L-12 device B's reading published as device A", DeviceReading.sign(ids.get(1), okPayload, t0 + 52_000, keys.get(ids.get(1))).toJson());
         if (mqtt != null) {
@@ -323,6 +323,9 @@ public final class IoTLabTool {
                 msg.setQos(1);
                 mqtt.publish("blockchain/iot/" + target + "/telemetry", msg);
             }
+            MqttMessage late = new MqttMessage(stale);   // a late, older reading: valid history, must not win
+            late.setQos(1);
+            mqtt.publish("blockchain/iot/" + target + "/telemetry", late);
             mqtt.disconnect();
         }
 
@@ -368,6 +371,23 @@ public final class IoTLabTool {
             if (!positive) record(a.getKey(), "BLOCKED", "not included", "positive control L-1 (MQTT) failed", null);
             else record(a.getKey(), onChain ? "FAIL" : "PASS", "not included", onChain ? "included" : "not included", null);
         }
+
+        // L-5: an older reading may be stored (late delivery is history), but must not become the
+        // contract-visible value: every validator still reports device 0's first reading (20.0 at t0)
+        String staleSig = m.readTree(stale).path("signature").asText();
+        boolean staleStored = targetEnvs.stream().anyMatch(e -> e != null && staleSig.equals(e.path("signature").asText()));
+        Map<String, Object> seen = new LinkedHashMap<>();
+        boolean allNewest = true;
+        for (String node : validators) {
+            JsonNode r = get(node + "/api/v1/devices/" + target + "/reading");
+            seen.put(node, r == null ? "none" : r.path("milliValue").asLong() + "@" + r.path("readingTime").asLong());
+            if (r == null || r.path("milliValue").asLong() != 20_000L || r.path("readingTime").asLong() != t0) allNewest = false;
+        }
+        Map<String, Object> d5 = new LinkedHashMap<>();
+        d5.put("contractVisiblePerValidator", seen);
+        d5.put("staleReadingStoredAsHistory", staleStored);
+        if (!positive) record("L-5 an older reading does not overwrite the newer one", "BLOCKED", "20000@" + t0, "positive control L-1 (MQTT) failed", d5);
+        else record("L-5 an older reading does not overwrite the newer one", allNewest ? "PASS" : "FAIL", "20000@" + t0, seen, d5);
     }
 
     public static void main(String[] args) throws Exception {
