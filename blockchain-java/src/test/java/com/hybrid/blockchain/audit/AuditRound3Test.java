@@ -335,4 +335,30 @@ class AuditRound3Test {
             fl.reset();
         }
     }
+
+    /** [HC-146] Token amounts are not checked against the native coin balance at admission. */
+    @Test
+    void hc146_tokenAmountsDoNotNeedNativeCoins() throws Exception {
+        try (LedgerPoCFixture f = new LedgerPoCFixture()) {
+            TestKeyPair a = new TestKeyPair(14601);
+            f.fund(a.getAddress());   // a few dozen native coins
+            long fee = Math.max(1, f.chain.getCurrentBaseFee());
+            long n = f.chain.getNonce(a.getAddress());
+            String meta = "{\"tokenId\":\"T146\",\"name\":\"t\",\"symbol\":\"T\",\"decimals\":0,\"maxSupply\":0}";
+            f.chain.addTransaction(new Transaction.Builder().type(Transaction.Type.TOKEN_REGISTER).from(a.getAddress())
+                    .to(a.getAddress()).fee(fee).nonce(++n).data(meta.getBytes(StandardCharsets.UTF_8))
+                    .sign(a.getPrivateKey(), a.getPublicKey()));
+            f.propose();
+            f.chain.addTransaction(new Transaction.Builder().type(Transaction.Type.TOKEN_MINT).from(a.getAddress())
+                    .to(a.getAddress()).amount(1_000_000).fee(fee).nonce(++n).data("T146".getBytes(StandardCharsets.UTF_8))
+                    .sign(a.getPrivateKey(), a.getPublicKey()));
+            f.propose();
+            assertThat(f.chain.getState().getTokenBalance(a.getAddress(), "T146")).isEqualTo(1_000_000);
+            f.chain.addTransaction(new Transaction.Builder().type(Transaction.Type.TOKEN_TRANSFER).from(a.getAddress())
+                    .to("hb" + "11".repeat(20)).amount(1_049).fee(fee).nonce(++n).data("T146".getBytes(StandardCharsets.UTF_8))
+                    .sign(a.getPrivateKey(), a.getPublicKey()));
+            f.propose();
+            assertThat(f.chain.getState().getTokenBalance("hb" + "11".repeat(20), "T146")).isEqualTo(1_049);
+        }
+    }
 }

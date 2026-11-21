@@ -1308,6 +1308,25 @@ public class Blockchain {
     }
 
     // Add transaction to pending pool
+    /**
+     * [HC-146] What a transaction spends in native coins: amount + fee for the types whose amount is
+     * native (ACCOUNT, CONTRACT, BURN), nothing for UTXO (paid from its inputs), and only the fee for
+     * the others, whose amount is a token amount or unused. Admission counted amount + fee for every
+     * type, so a token transfer or mint needed as many native coins as tokens.
+     */
+    static long nativeSpend(Transaction tx) {
+        switch (tx.getType()) {
+            case ACCOUNT:
+            case CONTRACT:
+            case BURN:
+                return Math.addExact(tx.getAmount(), tx.getFee());
+            case UTXO:
+                return 0;
+            default:
+                return tx.getFee();
+        }
+    }
+
     public boolean addTransaction(Transaction tx) throws Exception {
         lock.writeLock().lock();
         try {
@@ -1328,7 +1347,7 @@ public class Blockchain {
                 for (Transaction ptx : mempool.toArray()) {
                     if (tx.getFrom().equals(ptx.getFrom())) {
                         try {
-                            pendingSpend = Math.addExact(pendingSpend, Math.addExact(ptx.getAmount(), ptx.getFee()));
+                            pendingSpend = Math.addExact(pendingSpend, nativeSpend(ptx));   // [HC-146]
                         } catch (ArithmeticException e) {
                             pendingSpend = Long.MAX_VALUE; // Sentinel for overflow
                         }
@@ -1337,7 +1356,7 @@ public class Blockchain {
 
                 long totalRequired;
                 try {
-                    totalRequired = Math.addExact(tx.getAmount(), tx.getFee());
+                    totalRequired = nativeSpend(tx);   // [HC-146]
                 } catch (ArithmeticException e) {
                     throw new Exception("Invalid amount overflow");
                 }
