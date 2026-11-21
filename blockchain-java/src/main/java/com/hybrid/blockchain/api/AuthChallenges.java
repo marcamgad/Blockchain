@@ -28,7 +28,13 @@ public final class AuthChallenges {
     /** Signed digest: hashWithDomain(DOMAIN, address, challenge). */
     public static final String DOMAIN = "HYBRIDCHAIN-AUTH-v1";
 
-    private record Pending(String address, long expiresAt) { }
+    /**
+     * [HC-163] Pending challenges one client (IP) may hold. With the per-IP rate limit bypassed by a
+     * forged X-Forwarded-For, one client filled the whole store and every other login got 503.
+     */
+    public static final int MAX_PENDING_PER_CLIENT = 32;
+
+    private record Pending(String address, long expiresAt, String client) { }
 
     private final Map<String, Pending> pending = new ConcurrentHashMap<>();
     private final SecureRandom random = new SecureRandom();
@@ -46,14 +52,27 @@ public final class AuthChallenges {
 
     /** @throws IllegalStateException when too many challenges are pending */
     public synchronized byte[] issue(String address) {
-        if (pending.size() >= maxPending) {
-            long now = clock.getAsLong();
+        return issue(address, "");
+    }
+
+    /**
+     * Issues a challenge to {@code client} (its IP).
+     *
+     * @throws IllegalStateException when the store, or this client's share of it, is full
+     */
+    public synchronized byte[] issue(String address, String client) {
+        String who = client == null ? "" : client;
+        long now = clock.getAsLong();
+        long mine = pending.values().stream().filter(p -> p.client().equals(who) && p.expiresAt() >= now).count();
+        if (mine >= MAX_PENDING_PER_CLIENT || pending.size() >= maxPending) {
             pending.values().removeIf(p -> p.expiresAt() < now);
+            mine = pending.values().stream().filter(p -> p.client().equals(who)).count();
+            if (mine >= MAX_PENDING_PER_CLIENT) throw new IllegalStateException("too many pending login challenges for this client");
             if (pending.size() >= maxPending) throw new IllegalStateException("too many pending login challenges");
         }
         byte[] challenge = new byte[32];
         random.nextBytes(challenge);
-        pending.put(HexUtils.encode(challenge), new Pending(address, clock.getAsLong() + TTL_MS));
+        pending.put(HexUtils.encode(challenge), new Pending(address, now + TTL_MS, who));
         return challenge;
     }
 

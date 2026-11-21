@@ -166,6 +166,15 @@ public final class Config {
     public static final String PROTOCOL_VERSION = getEnv("PROTOCOL_VERSION", "1.0.0");
     public static final int MAX_FL_MODEL_BYTES = 10 * 1024 * 1024; // 10MB
     public static final int MIN_FL_CONTRIBUTORS = getIntEnv("MIN_FL_CONTRIBUTORS", 3);
+
+    /**
+     * [HC-163] Comma-separated addresses of reverse proxies whose X-Forwarded-For header is trusted.
+     * Empty by default: the header used to be taken from ANY client, so a fresh random value per
+     * request defeated the per-IP rate limit.
+     */
+    public static final java.util.Set<String> TRUSTED_PROXIES = java.util.Set.of(
+            java.util.Arrays.stream(getEnv("TRUSTED_PROXIES", "").split(","))
+                    .map(String::trim).filter(x -> !x.isEmpty()).toArray(String[]::new));
     /** Privacy budget for DP-Enhanced Federated Learning. Lower = more privacy. */
     public static final double FEDERATED_DP_EPSILON = 1.0;
 

@@ -33,10 +33,30 @@ public class RateLimiter {
      * @param refillIntervalMs Milliseconds between refills
      */
     public RateLimiter(int maxTokens, int refillAmount, long refillIntervalMs) {
+        this(maxTokens, refillAmount, refillIntervalMs, DEFAULT_MAX_IDENTIFIERS);
+    }
+
+    /** [HC-163] Default bound on the number of identities a limiter tracks. */
+    public static final int DEFAULT_MAX_IDENTIFIERS = 100_000;
+    private final int maxIdentifiers;
+
+    /**
+     * @param maxIdentifiers [HC-163] bound on tracked identities. cleanup() had no caller, so every
+     *                       new key (a client-chosen IP header, a free address, a claimed device id)
+     *                       kept a bucket for ever: 10 M distinct keys held more than 1 GB.
+     */
+    public RateLimiter(int maxTokens, int refillAmount, long refillIntervalMs, int maxIdentifiers) {
         this.buckets = new ConcurrentHashMap<>();
         this.maxTokens = maxTokens;
         this.refillAmount = refillAmount;
         this.refillIntervalMs = refillIntervalMs;
+        this.maxIdentifiers = Math.max(1, maxIdentifiers);
+    }
+
+    /** Idle time after which a bucket is full again, so forgetting it changes nothing. */
+    private long fullRefillMs() {
+        long refills = (maxTokens + Math.max(1, refillAmount) - 1) / Math.max(1, refillAmount);
+        return refills * refillIntervalMs;
     }
 
     /**
@@ -57,6 +77,11 @@ public class RateLimiter {
      * @return true if request is allowed
      */
     public boolean allowRequest(String identifier, int tokens) {
+        if (identifier == null) return false;
+        if (!buckets.containsKey(identifier) && buckets.size() >= maxIdentifiers) {
+            cleanup(fullRefillMs());   // [HC-163] lossless: an idle bucket is full again
+            if (buckets.size() >= maxIdentifiers) return false;   // fail closed until buckets refill
+        }
         TokenBucket bucket = buckets.computeIfAbsent(identifier,
                 k -> new TokenBucket(maxTokens, refillAmount, refillIntervalMs));
 

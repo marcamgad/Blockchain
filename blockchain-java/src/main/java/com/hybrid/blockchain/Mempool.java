@@ -359,6 +359,16 @@ public class Mempool {
         }
     }
 
+    /** [HC-163] A pending transaction by id, or null (no scan). */
+    public Transaction get(String txid) {
+        readLock.lock();
+        try {
+            return map.get(txid);
+        } finally {
+            readLock.unlock();
+        }
+    }
+
     public boolean contains(String txid) {
         readLock.lock();
         try {

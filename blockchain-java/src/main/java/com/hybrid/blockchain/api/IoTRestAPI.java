@@ -91,15 +91,24 @@ public class IoTRestAPI {
             this.coapAdapter.start();
         }
     }
+    /**
+     * [HC-163] The client address for rate limiting: X-Forwarded-For only when the connection comes
+     * from a configured trusted proxy (Config.TRUSTED_PROXIES), otherwise the socket's address.
+     */
+    static String clientIp(String remoteAddr, String forwardedFor, java.util.Set<String> trustedProxies) {
+        if (forwardedFor != null && !forwardedFor.isBlank() && remoteAddr != null && trustedProxies.contains(remoteAddr)) {
+            String first = forwardedFor.split(",")[0].trim();
+            if (!first.isEmpty()) return first;
+        }
+        return remoteAddr;
+    }
+
     @Bean
     public HandlerInterceptor apiRateLimitInterceptor() {
         return new HandlerInterceptor() {
             @Override
             public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) throws Exception {
-                String forwardedFor = request.getHeader("X-Forwarded-For");
-                String ip = (forwardedFor != null && !forwardedFor.isBlank())
-                        ? forwardedFor.split(",")[0].trim()
-                        : request.getRemoteAddr();
+                String ip = clientIp(request.getRemoteAddr(), request.getHeader("X-Forwarded-For"), Config.TRUSTED_PROXIES);   // [HC-163]
 
                 if (!apiRateLimiter.allowRequest(ip)) {
                     response.setStatus(429);
@@ -340,13 +349,25 @@ public class IoTRestAPI {
 
     /** Body {address}. Returns a one-time challenge to sign: hashWithDomain("HYBRIDCHAIN-AUTH-v1", address, challenge). */
     @PostMapping("/auth/challenge")
-    public ResponseEntity<?> authChallenge(@RequestBody(required = false) Map<String, Object> req) {
+    public ResponseEntity<?> authChallenge(@RequestBody(required = false) Map<String, Object> req,
+            HttpServletRequest request) {
+        // [HC-163] each client (IP, trusted proxies honoured) holds a bounded share of the store
+        String client = request == null ? "" : clientIp(request.getRemoteAddr(), request.getHeader("X-Forwarded-For"), Config.TRUSTED_PROXIES);
+        return issueChallenge(req, client);
+    }
+
+    /** Direct (non-HTTP) callers: no client address. */
+    public ResponseEntity<?> authChallenge(Map<String, Object> req) {
+        return issueChallenge(req, "");
+    }
+
+    private ResponseEntity<?> issueChallenge(Map<String, Object> req, String client) {
         Object address = req == null ? null : req.get("address");
         if (!(address instanceof String) || !ADDRESS.matcher((String) address).matches()) {
             return ResponseEntity.badRequest().body(Map.of("error", "address required"));
         }
         try {
-            byte[] challenge = authChallenges.issue((String) address);
+            byte[] challenge = authChallenges.issue((String) address, client);
             return ResponseEntity.ok(Map.of("challenge", HexUtils.encode(challenge),
                     "expiresInMs", AuthChallenges.TTL_MS, "domain", AuthChallenges.DOMAIN));
         } catch (IllegalStateException e) {
@@ -394,14 +415,18 @@ public class IoTRestAPI {
     public ResponseEntity<?> getTransaction(@PathVariable("txId") String txId) {
         blockchainLock.readLock().lock();
         try {
-            for (Transaction tx : mempool.toArray()) {
-                if (tx.getTxid().equals(txId))
-                    return ResponseEntity.ok(tx);
-            }
-            for (Block block : blockchain.getChain()) {
-                for (Transaction tx : block.getTransactions()) {
-                    if (tx.getTxid().equals(txId))
-                        return ResponseEntity.ok(tx);
+            // [HC-163] by index (the mempool's map, then txidx:): this public endpoint scanned the
+            // mempool and every transaction of the chain on each request
+            Transaction pendingTx = mempool.get(txId);
+            if (pendingTx != null) return ResponseEntity.ok(pendingTx);
+            Map<String, Object> loc = blockchain.getStorage().getTransactionLocation(txId);
+            if (loc != null && loc.get("blockHash") instanceof String) {
+                Block block = blockchain.getStorage().loadBlockByHash((String) loc.get("blockHash"));
+                if (block != null) {
+                    for (Transaction tx : block.getTransactions()) {
+                        if (tx.getTxid().equals(txId))
+                            return ResponseEntity.ok(tx);
+                    }
                 }
             }
             return ResponseEntity.status(404).body(Map.of("error", "Transaction not found"));
@@ -410,14 +435,18 @@ public class IoTRestAPI {
         }
     }
 
+    /** [HC-163] Largest page of pending transactions. */
+    static final int MAX_PENDING_PAGE = 100;
+
     @GetMapping("/transactions/pending")
-    public ResponseEntity<?> getPendingTransactions(@RequestHeader("Authorization") String auth,
+    public ResponseEntity<?> getPendingTransactions(
             @RequestParam(value = "limit", required = false) Integer limit) {
+        // [HC-163] public like every GET (SecurityConfig): the Authorization header it demanded was
+        // never verified. The page is bounded (limit was unbounded, and negative threw a 500).
+        int n = limit == null ? MAX_PENDING_PAGE : Math.max(1, Math.min(limit, MAX_PENDING_PAGE));
         blockchainLock.readLock().lock();
         try {
-            List<Transaction> pending = mempool.toArray();
-            if (limit != null)
-                pending = pending.stream().limit(limit).collect(Collectors.toList());
+            List<Transaction> pending = mempool.getTop(n);
             return ResponseEntity.ok(pending);
         } finally {
             blockchainLock.readLock().unlock();
@@ -461,10 +490,8 @@ public class IoTRestAPI {
     public ResponseEntity<?> getBlockByHash(@PathVariable("hash") String hash) {
         blockchainLock.readLock().lock();
         try {
-            for (Block block : blockchain.getChain()) {
-                if (block.getHash().equals(hash))
-                    return ResponseEntity.ok(block);
-            }
+            Block block = blockchain.getStorage().loadBlockByHash(hash);   // [HC-163] by key, not a chain scan
+            if (block != null) return ResponseEntity.ok(block);
             return ResponseEntity.status(404).body(Map.of("error", "Block not found"));
         } finally {
             blockchainLock.readLock().unlock();
