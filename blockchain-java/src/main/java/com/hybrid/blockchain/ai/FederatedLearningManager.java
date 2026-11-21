@@ -96,7 +96,19 @@ public class FederatedLearningManager {
         resetForTesting();
     }
 
+    /**
+     * [HC-170] Bounds on the pending pool. Updates are kept per participant until an aggregation,
+     * which production never ran, so every new id kept up to MAX_FL_MODEL_BYTES (10 MB) for ever:
+     * 100 free identities held about 1 GB on every node. Admission (validators only) is enforced at
+     * the entry points (REST and the FEDERATED_UPDATE transaction); these bounds hold regardless.
+     */
+    public static final int MAX_PARTICIPANTS = 256;
+    /** [HC-170] Total bytes of pending weights. */
+    public static final long MAX_PENDING_BYTES = 64L * 1024 * 1024;
+
     public synchronized void submitUpdate(String nodeId, double[] weights) {
+        if (nodeId == null || nodeId.isBlank())
+            throw new IllegalArgumentException("nodeId is required");
         if (weights == null || weights.length == 0)
             throw new IllegalArgumentException("Weight array must be non-empty");
         // Bound the dimensionality: an unbounded array is a memory-exhaustion vector.
@@ -115,6 +127,14 @@ public class FederatedLearningManager {
         // DP noise is applied once, to the aggregate, in aggregate() — not per raw
         // update. Adding noise here as well would double-count the privacy cost and
         // needlessly degrade accuracy, so submissions are stored verbatim.
+        double[] previous = pendingUpdates.get(nodeId);
+        if (previous == null && pendingUpdates.size() >= MAX_PARTICIPANTS)
+            throw new IllegalStateException("[HC-170] FL round full: " + MAX_PARTICIPANTS + " participants");
+        long bytes = 0;
+        for (double[] w : pendingUpdates.values()) bytes += (long) w.length * Double.BYTES;
+        if (previous != null) bytes -= (long) previous.length * Double.BYTES;
+        if (bytes + (long) weights.length * Double.BYTES > MAX_PENDING_BYTES)
+            throw new IllegalStateException("[HC-170] FL round full: " + MAX_PENDING_BYTES + " bytes pending");
         double[] toStore = Arrays.copyOf(weights, weights.length);
         pendingUpdates.put(nodeId, toStore);
         log.info("[FedLearn] Accepted update from {} ({} weights, round {}, dp={})",
@@ -182,7 +202,8 @@ public class FederatedLearningManager {
                 acceptedNodes.add(entry.getKey());
             }
 
-            int minRequired = com.hybrid.blockchain.Config.isDebug() ? 1 : (2 * ((validatorCount - 1) / 3)) + 1;
+            int minRequired = com.hybrid.blockchain.Config.isDebug() ? 1
+                    : Math.max((2 * ((validatorCount - 1) / 3)) + 1, com.hybrid.blockchain.Config.MIN_FL_CONTRIBUTORS);   // [HC-170]
             if (count < minRequired) {
                 log.warn("[FedLearn] aggregate() rejected: insufficient contributors ({} < {})", count, minRequired);
                 return null;
@@ -209,7 +230,8 @@ public class FederatedLearningManager {
             // ── Byzantine-robust path: estimator resists poisoning without needing a
             //    reference model or a hand-tuned distance gate. ──
             count = sameDim.size();
-            int minRequired = com.hybrid.blockchain.Config.isDebug() ? 1 : (2 * ((validatorCount - 1) / 3)) + 1;
+            int minRequired = com.hybrid.blockchain.Config.isDebug() ? 1
+                    : Math.max((2 * ((validatorCount - 1) / 3)) + 1, com.hybrid.blockchain.Config.MIN_FL_CONTRIBUTORS);   // [HC-170]
             if (count < minRequired) {
                 log.warn("[FedLearn] aggregate() rejected: insufficient contributors ({} < {})", count, minRequired);
                 return null;

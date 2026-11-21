@@ -273,4 +273,40 @@ class AuditRound3Test {
             f.commitAndApply(b);
         }
     }
+
+    /** [HC-170] The federated-learning pool is bounded: free identities cannot fill node memory. */
+    @Test
+    void hc170_theUpdatePoolIsBounded() {
+        com.hybrid.blockchain.ai.FederatedLearningManager fl = com.hybrid.blockchain.ai.FederatedLearningManager.getInstance();
+        fl.reset();
+        try {
+            int max = com.hybrid.blockchain.ai.FederatedLearningManager.MAX_PARTICIPANTS;
+            for (int i = 0; i < max; i++) fl.submitUpdate("p" + i, new double[]{0.1, 0.2});
+            assertThat(catchThrowable(() -> fl.submitUpdate("one-too-many", new double[]{0.1, 0.2})))
+                    .as("a new participant beyond the bound").isInstanceOf(IllegalStateException.class);
+            fl.submitUpdate("p0", new double[]{0.3, 0.4});   // a known participant may replace its update
+            assertThat(fl.getPendingUpdateCount()).isEqualTo(max);
+        } finally {
+            fl.reset();
+        }
+    }
+
+    /** [HC-170] A FEDERATED_UPDATE transaction from an account that is not a validator does not reach the FL pool. */
+    @Test
+    void hc170_onlyValidatorsContributeThroughTransactions() throws Exception {
+        com.hybrid.blockchain.ai.FederatedLearningManager fl = com.hybrid.blockchain.ai.FederatedLearningManager.getInstance();
+        fl.reset();
+        try (LedgerPoCFixture f = new LedgerPoCFixture()) {
+            TestKeyPair stranger = new TestKeyPair(17001);
+            f.fund(stranger.getAddress());
+            long fee = Math.max(1, f.chain.getCurrentBaseFee());
+            f.chain.addTransaction(new Transaction.Builder().type(Transaction.Type.FEDERATED_UPDATE).from(stranger.getAddress())
+                    .fee(fee).nonce(f.chain.getNonce(stranger.getAddress()) + 1)
+                    .data("[0.5,0.5]".getBytes(StandardCharsets.UTF_8)).sign(stranger.getPrivateKey(), stranger.getPublicKey()));
+            f.propose();
+            assertThat(fl.getPendingUpdateCount()).as("a self-made identity is not an FL participant").isZero();
+        } finally {
+            fl.reset();
+        }
+    }
 }

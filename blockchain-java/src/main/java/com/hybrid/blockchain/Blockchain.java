@@ -1745,7 +1745,9 @@ public class Blockchain {
                     // simulation (createBlock) and for blocks that were later rejected, so updates were
                     // double-counted or came from blocks that never existed. Feed it only for the live
                     // state, after the block is accepted.
-                    if (targetState == this.state) {
+                    // [HC-170] only validators are FL participants: any funded account used to feed
+                    // updates into every node's memory (10 MB per new identity) and skew the aggregate
+                    if (targetState == this.state && consensus != null && consensus.isValidator(tx.getFrom())) {
                         final String flFrom = tx.getFrom();
                         final byte[] flData = tx.getData();
                         pendingWrites.add(() -> {

@@ -28,9 +28,10 @@ public class FederatedLearningE2ETest {
     @DisplayName("C1.1: Federated Update and Commit Flow")
     public void testFederatedUpdateAndCommitFlow() throws Exception {
         // Create 3 nodes, fund each with 100_000 tokens
-        TestKeyPair node1 = new TestKeyPair(10);
-        TestKeyPair node2 = new TestKeyPair(11);
-        TestKeyPair node3 = new TestKeyPair(12);
+        // [HC-170] FL participants are validators: TestBlockchain's validator set is TestKeyPair(1..4)
+        TestKeyPair node1 = new TestKeyPair(2);
+        TestKeyPair node2 = new TestKeyPair(3);
+        TestKeyPair node3 = new TestKeyPair(4);
         
         tb.getBlockchain().getAccountState().credit(node1.getAddress(), 100_000L);
         tb.getBlockchain().getAccountState().credit(node2.getAddress(), 100_000L);

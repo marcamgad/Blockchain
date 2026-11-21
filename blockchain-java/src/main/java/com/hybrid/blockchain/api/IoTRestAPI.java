@@ -1058,6 +1058,12 @@ public ResponseEntity<?> adminMetrics(@RequestHeader(value = "Authorization", re
             // submit updates for ANY nodeId and skew the aggregated model
             if (auth == null || !verifyToken(auth.replace("Bearer ", "").trim(), nodeId))
                 return unauthorized();
+            // [HC-170] FL participants are the validators. Any client could log in with a fresh key
+            // (HC-085 challenge login) and contribute: k self-made identities controlled any robust
+            // aggregate and each kept 10 MB of node memory
+            com.hybrid.blockchain.Consensus fc = blockchain.getConsensus();
+            if (fc == null || !fc.isValidator(nodeId))
+                return ResponseEntity.status(403).body(Map.of("error", "only validators submit federated updates"));
 
             @SuppressWarnings("unchecked")
             java.util.List<Number> rawWeights = (java.util.List<Number>) payload.get("weights");

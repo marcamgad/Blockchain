@@ -1024,7 +1024,7 @@ public class TransactionLifecycleTest {
     @Test
     @DisplayName("T1.38 — FEDERATED_UPDATE type")
     void testFederatedUpdate() throws Exception {
-        TestKeyPair node = new TestKeyPair(380);
+        TestKeyPair node = new TestKeyPair(2);   // [HC-170] a validator: only validators are FL participants
         blockchain.getAccountState().credit(node.getAddress(), INITIAL_BALANCE);
 
         double[] weights = {1.0, 2.0, 3.0};

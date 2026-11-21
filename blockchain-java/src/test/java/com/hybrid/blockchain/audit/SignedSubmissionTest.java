@@ -61,14 +61,21 @@ class SignedSubmissionTest {
             JwtManager jwt = new JwtManager();
             IoTRestAPI api = api(f, jwt);
             com.hybrid.blockchain.ai.FederatedLearningManager.getInstance().reset();
+            // [HC-170] FL participants are the validators: the node named must be one
+            String nodeA = LedgerPoCFixture.VALIDATORS[1].getAddress(), nodeB = LedgerPoCFixture.VALIDATORS[2].getAddress();
             java.util.Map<String, Object> body = new java.util.HashMap<>();
-            body.put("nodeId", "node-A");
+            body.put("nodeId", nodeA);
             body.put("weights", java.util.List.of(0.1, 0.2));
-            assertThat(api.submitFederatedUpdate(body, "Bearer " + jwt.issueToken("node-B")).getStatusCode().value())
+            assertThat(api.submitFederatedUpdate(body, "Bearer " + jwt.issueToken(nodeB)).getStatusCode().value())
                     .as("impersonation").isEqualTo(401);
             assertThat(api.submitFederatedUpdate(body, null).getStatusCode().value()).isEqualTo(401);
-            assertThat(api.submitFederatedUpdate(body, "Bearer " + jwt.issueToken("node-A")).getStatusCode().value())
+            assertThat(api.submitFederatedUpdate(body, "Bearer " + jwt.issueToken(nodeA)).getStatusCode().value())
                     .isEqualTo(200);
+            // [HC-170] a self-made identity with a valid token for itself is not a participant
+            java.util.Map<String, Object> stranger = new java.util.HashMap<>(body);
+            stranger.put("nodeId", "hb-self-made");
+            assertThat(api.submitFederatedUpdate(stranger, "Bearer " + jwt.issueToken("hb-self-made")).getStatusCode().value())
+                    .as("not a validator").isEqualTo(403);
             com.hybrid.blockchain.ai.FederatedLearningManager.getInstance().reset();
         }
     }
