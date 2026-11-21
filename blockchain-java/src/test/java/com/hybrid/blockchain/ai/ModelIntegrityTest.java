@@ -54,9 +54,17 @@ class ModelIntegrityTest {
             node.getGossipEngine().onMessageReceived(P2PMessage.create(stranger.getAddress(), stranger.getPrivateKey(),
                     P2PMessage.Type.FL_MODEL_BROADCAST, payload), stranger.getAddress());
             assertThat(m.getCurrentModelHash()).as("stranger's model ignored").isNotEqualTo(FederatedLearningManager.modelHash(w));
+            // [HC-137] a validator's broadcast alone no longer replaces the model: before, any single
+            // validator could replace it on every node. It is applied once the hash is committed on chain.
             node.getGossipEngine().onMessageReceived(P2PMessage.create(b.getAddress(), b.getPrivateKey(),
                     P2PMessage.Type.FL_MODEL_BROADCAST, payload), b.getAddress());
-            assertThat(m.getCurrentModelHash()).as("validator's model applied").isEqualTo(FederatedLearningManager.modelHash(w));
+            assertThat(m.getCurrentModelHash()).as("validator's model not committed on chain: ignored")
+                    .isNotEqualTo(FederatedLearningManager.modelHash(w));
+            m.recordCommittedHash(FederatedLearningManager.modelHash(w));   // a validator's FEDERATED_COMMIT was applied
+            node.getGossipEngine().onMessageReceived(P2PMessage.create(b.getAddress(), b.getPrivateKey(),
+                    P2PMessage.Type.FL_MODEL_BROADCAST, ("8:" + FederatedLearningManager.modelHash(w) + ":"
+                            + Base64.getEncoder().encodeToString(buf.array())).getBytes(StandardCharsets.UTF_8)), b.getAddress());
+            assertThat(m.getCurrentModelHash()).as("committed model applied").isEqualTo(FederatedLearningManager.modelHash(w));
         } finally {
             pbft.shutdown();
             m.reset();

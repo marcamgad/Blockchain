@@ -1046,7 +1046,7 @@ public class TransactionLifecycleTest {
     @Test
     @DisplayName("T1.39 — FEDERATED_COMMIT type")
     void testFederatedCommit() throws Exception {
-        TestKeyPair admin = new TestKeyPair(390);
+        TestKeyPair admin = new TestKeyPair(3);   // [HC-137] a validator: only a validator's commit changes the model
         blockchain.getAccountState().credit(admin.getAddress(), INITIAL_BALANCE);
 
         String modelHash = "abc-123-def";

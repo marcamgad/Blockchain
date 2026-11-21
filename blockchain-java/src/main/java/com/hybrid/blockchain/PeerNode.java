@@ -486,8 +486,9 @@ public class PeerNode implements PBFTConsensus.PBFTMessenger {
                     return;
                 }
 
-                com.hybrid.blockchain.ai.FederatedLearningManager.getInstance()
-                        .applyCommittedModel(modelHash, weights, round, 0, blockchain.getStorage());
+                // [HC-137] only a model whose hash a validator committed on chain
+                if (!com.hybrid.blockchain.ai.FederatedLearningManager.getInstance()
+                        .applyBroadcastModel(modelHash, weights, round, blockchain.getStorage())) return;
 
                 if (weights.length >= 2) {
                     double phi1 = Math.max(0.0, Math.min(0.99, weights[0]));

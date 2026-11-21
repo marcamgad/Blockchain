@@ -82,6 +82,7 @@ public class FederatedLearningManager {
 
     public synchronized void resetForTesting() {
         pendingUpdates.clear();
+        committedHashes.clear();
         roundNumber = 0;
         currentModel = new double[0];
         currentModelHash = "0".repeat(64);
@@ -267,6 +268,38 @@ public class FederatedLearningManager {
         pendingUpdates.clear();
 
         return new AggregationResult(currentModel, currentModelHash, roundNumber, count);
+    }
+
+    /**
+     * [HC-137] Model hashes committed on chain by a validator's FEDERATED_COMMIT. A model received
+     * by P2P broadcast is applied only if its hash is here: before, any single validator could
+     * broadcast weights (with their matching hash) and replace the model on every node.
+     */
+    private final java.util.Set<String> committedHashes = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private static final int MAX_COMMITTED_HASHES = 1024;
+
+    /** [HC-137] Records a model hash committed on chain by a validator. */
+    public synchronized void recordCommittedHash(String modelHash) {
+        if (modelHash == null || modelHash.isBlank()) return;
+        if (committedHashes.size() >= MAX_COMMITTED_HASHES) committedHashes.clear();   // bounded; recent rounds re-commit
+        committedHashes.add(modelHash);
+    }
+
+    /**
+     * [HC-137] Applies a model received by broadcast, only if a validator committed its hash on
+     * chain (and, as for every model, the weights hash to it).
+     *
+     * @return true if the model was applied
+     */
+    public synchronized boolean applyBroadcastModel(String modelHash, double[] weights, int round,
+            com.hybrid.blockchain.Storage storage) {
+        if (modelHash == null || weights == null || weights.length == 0 || !committedHashes.contains(modelHash)) {
+            log.warn("[FedLearn] Ignoring broadcast model {}: not committed on chain by a validator", modelHash);
+            return false;
+        }
+        if (!computeModelHash(weights).equals(modelHash)) return false;
+        applyCommittedModel(modelHash, weights, round, 0, storage);
+        return modelHash.equals(currentModelHash);
     }
 
     public synchronized void applyCommittedModel(String modelHash,

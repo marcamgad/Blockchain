@@ -309,4 +309,30 @@ class AuditRound3Test {
             fl.reset();
         }
     }
+
+    /** [HC-137] A FEDERATED_COMMIT from an account that is not a validator does not replace the model. */
+    @Test
+    void hc137_onlyAValidatorsCommitReplacesTheModel() throws Exception {
+        com.hybrid.blockchain.ai.FederatedLearningManager fl = com.hybrid.blockchain.ai.FederatedLearningManager.getInstance();
+        fl.reset();
+        try (LedgerPoCFixture f = new LedgerPoCFixture()) {
+            TestKeyPair stranger = new TestKeyPair(13701);
+            f.fund(stranger.getAddress());
+            double[] poisoned = {9.0, 9.0, 9.0};
+            String hash = com.hybrid.blockchain.ai.FederatedLearningManager.modelHash(poisoned);
+            String payload = "{\"modelHash\":\"" + hash + "\",\"model\":[9.0,9.0,9.0],\"round\":5}";
+            long fee = Math.max(1, f.chain.getCurrentBaseFee());
+            f.chain.addTransaction(new Transaction.Builder().type(Transaction.Type.FEDERATED_COMMIT).from(stranger.getAddress())
+                    .fee(fee).nonce(f.chain.getNonce(stranger.getAddress()) + 1)
+                    .data(payload.getBytes(StandardCharsets.UTF_8)).sign(stranger.getPrivateKey(), stranger.getPublicKey()));
+            f.propose();
+            assertThat(fl.getCurrentModelHash()).as("a self-made account cannot replace the model").isNotEqualTo(hash);
+
+            // a validator's broadcast is applied only for a model hash committed on chain by a validator
+            assertThat(fl.applyBroadcastModel(hash, poisoned, 6, null)).as("hash never committed by a validator").isFalse();
+            assertThat(fl.getCurrentModelHash()).isNotEqualTo(hash);
+        } finally {
+            fl.reset();
+        }
+    }
 }

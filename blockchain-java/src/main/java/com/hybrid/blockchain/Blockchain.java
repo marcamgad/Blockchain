@@ -1811,13 +1811,16 @@ public class Blockchain {
                     // [HC-024] Applying/broadcasting the committed model is a side effect outside the
                     // state; it runs only for the live state and only once the block is accepted
                     // (previously it also ran in createBlock's simulation and for rejected blocks).
-                    if (targetState == this.state) {
+                    // [HC-137] only a validator's commit changes the model: any funded account used to
+                    // replace it on every node with one transaction
+                    if (targetState == this.state && consensus != null && consensus.isValidator(tx.getFrom())) {
                         final String mHash = modelHash;
                         final double[] mWeights = modelWeights;
                         final Integer mRound = round;
                         final Integer mContrib = contributors;
                         pendingWrites.add(() -> {
                             try {
+                                com.hybrid.blockchain.ai.FederatedLearningManager.getInstance().recordCommittedHash(mHash);
                                 com.hybrid.blockchain.ai.FederatedLearningManager.getInstance()
                                         .applyCommittedModel(mHash, mWeights, mRound, mContrib, storage);
                             } catch (Exception e) {
