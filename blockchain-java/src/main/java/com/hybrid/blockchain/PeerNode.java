@@ -935,6 +935,16 @@ public class PeerNode implements PBFTConsensus.PBFTMessenger {
                             hash, seq, block.getTimestamp(), Config.MAX_TIMESTAMP_DRIFT);
                     return;
                 }
+                // [HC-132] commit lock: after this node sent COMMIT for a block at this height, a fresh
+                // proposal of another block there gets no PREPARE, in any later view. Only a NEW_VIEW whose
+                // prepared proof justifies another block (handleNewView) may move it. Before, the vote lock
+                // was per view, so after a view change a Byzantine leader could get honest validators that
+                // had COMMITted A to PREPARE B at the same height and finalise both (agreement broken, f = 1).
+                String locked = lockedHash(seq);
+                if (locked != null && !locked.equals(hash)) {
+                    log.warn("[PBFT] Ignoring proposal {} at seq {}: this node COMMITted {} at that height", hash, seq, locked);
+                    return;
+                }
                 // [HC-140] execute before voting: validateBlock above is structural only, so a quorum
                 // used to commit blocks no node could apply, which locked the height for ever. Checked
                 // before the vote is reserved, so a bad proposal does not use up this view's vote.
@@ -965,6 +975,12 @@ public class PeerNode implements PBFTConsensus.PBFTMessenger {
         } else {
             blockchain.applyBlock(block);
         }
+    }
+
+    /** [HC-132] The block this node sent COMMIT for at {@code seq}, or null. */
+    String lockedHash(long seq) {
+        String mark = sentCommits.get(seq);
+        return mark == null ? null : mark.substring(0, mark.lastIndexOf('@'));
     }
 
     private void sendCommit(PBFTConsensus pbft, long seq, String hash, long view) {
@@ -1101,6 +1117,14 @@ public class PeerNode implements PBFTConsensus.PBFTMessenger {
         if (seq != blockchain.getHeight() + 1) return;   // already applied, or we are behind: sync handles it
         blockchain.validateBlock(block);
         blockchain.verifyExecution(block);   // [HC-140] a re-proposed block is executed before the vote too
+        // [HC-132] a NEW_VIEW may re-propose another block than the one this node COMMITted only if its
+        // prepared proof justifies exactly that block (acceptNewView verified the proof)
+        String locked = lockedHash(seq);
+        if (locked != null && !locked.equals(block.getHash()) && !block.getHash().equals(pbft.getJustifiedHash(seq))) {
+            log.warn("[PBFT] NEW_VIEW re-proposes {} at seq {}, but this node COMMITted {} and no prepared proof moves it",
+                    block.getHash(), seq, locked);
+            return;
+        }
         long view = pbft.getViewNumber();
         // [HC-087] the re-proposed block keeps its original proposer (acceptNewView checked the new
         // leader's NEW_VIEW); still at most one PREPARE per (view, height)

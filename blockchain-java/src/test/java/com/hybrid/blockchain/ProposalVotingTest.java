@@ -48,8 +48,9 @@ class ProposalVotingTest {
     /** Records what the node broadcasts instead of sending it. */
     static final class Captured implements PBFTConsensus.PBFTMessenger {
         final List<String> prepares = new CopyOnWriteArrayList<>();
+        final List<String> commits = new CopyOnWriteArrayList<>();
         public void broadcastPrepare(long s, String h, String v, byte[] sig) { prepares.add(s + ":" + h); }
-        public void broadcastCommit(long s, String h, String v, byte[] sig) { }
+        public void broadcastCommit(long s, String h, String v, byte[] sig) { commits.add(s + ":" + h); }
         public void broadcastViewChange(long nv, long ls, String v, byte[] sig) { }
         public void broadcastNewView(long nv, List<PBFTConsensus.PBFTMessage> p, List<Block> b, String v) { }
     }
@@ -168,6 +169,73 @@ class ProposalVotingTest {
                 catchThrowable(() -> node.onProposal(bad));
                 assertThat(out.prepares).as("no PREPARE for a block no node can apply").isEmpty();
                 assertThat(pbft.hasOwnVote(PBFTConsensus.Phase.PREPARE, pbft.getViewNumber(), 1)).isFalse();
+            } finally {
+                node.shutdown();
+                pbft.shutdown();
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("[HC-132] after it COMMITs A at a height, a validator never PREPAREs another block there in a later view")
+    void commitLockSurvivesAViewChange() throws Exception {
+        TestKeyPair[] k = {new TestKeyPair(8731), new TestKeyPair(8732), new TestKeyPair(8733), new TestKeyPair(8734)};
+        Map<String, byte[]> set = new HashMap<>();
+        for (TestKeyPair t : k) set.put(t.getAddress(), t.getPublicKey());
+        PBFTConsensus probe = new PBFTConsensus(set, k[0].getAddress(), k[0].getPrivateKey());
+        String leader0Id = probe.getCurrentLeader();
+        TestKeyPair leader0 = null, local = null;
+        for (TestKeyPair t : k) {
+            if (t.getAddress().equals(leader0Id)) leader0 = t;
+            else if (local == null) local = t;
+        }
+        long nextView = 1;   // the first later view this node does not lead
+        while (probe.selectLeader(nextView).equals(local.getAddress())) nextView++;
+        String leader1Id = probe.selectLeader(nextView);
+        probe.shutdown();
+        TestKeyPair leader1 = null;
+        for (TestKeyPair t : k) if (t.getAddress().equals(leader1Id)) leader1 = t;
+
+        try (ChainFixture fx = new ChainFixture()) {
+            PBFTConsensus pbft = new PBFTConsensus(set, local.getAddress(), local.getPrivateKey());
+            fx.getBlockchain().setConsensus(pbft);
+            fx.getBlockchain().init();
+            Captured out = new Captured();
+            pbft.setMessenger(out);
+            java.security.KeyPairGenerator g = java.security.KeyPairGenerator.getInstance("EC", "BC");
+            g.initialize(new java.security.spec.ECGenParameterSpec("secp256r1"));
+            PeerNode node = new PeerNode(9073, fx.getBlockchain(), pbft, local.getPrivateKey(), g.generateKeyPair(),
+                    new com.hybrid.blockchain.security.CertificateAuthority(Crypto.hash("test-network-ca".getBytes())));
+            try {
+                long t0 = System.currentTimeMillis();
+                Block a = proposal(fx.getBlockchain(), leader0, t0);
+                // two other validators' PREPAREs for A arrive first; this node's own makes the quorum
+                int others = 0;
+                for (TestKeyPair t : k) {
+                    if (t == local || others == 2) continue;
+                    PBFTConsensus.PBFTMessage m = new PBFTConsensus.PBFTMessage(PBFTConsensus.Phase.PREPARE, 0, 1, a.getHash(), t.getAddress());
+                    m.sign(t.getPrivateKey());
+                    pbft.addPrepareVote(1, a.getHash(), t.getAddress(), m.signature);
+                    others++;
+                }
+                node.onProposal(a);
+                assertThat(out.commits).as("A is prepared: this node COMMITs it").contains("1:" + a.getHash());
+
+                // a view change certified by 2f+1 signed VIEW_CHANGEs (A was not applied here yet)
+                for (TestKeyPair t : k) {
+                    if (t == local) continue;
+                    PBFTConsensus.PBFTMessage vc = new PBFTConsensus.PBFTMessage(PBFTConsensus.Phase.VIEW_CHANGE, nextView, 0,
+                            "VIEW_CHANGE_PROOF", t.getAddress());
+                    vc.sign(t.getPrivateKey());
+                    pbft.addViewChangeVote(nextView, 0, t.getAddress(), vc.signature);
+                }
+                assertThat(pbft.getViewNumber()).isEqualTo(nextView);
+
+                // the new leader proposes a different block at the same height, without a NEW_VIEW
+                Block b = proposal(fx.getBlockchain(), leader1, t0 + 5);
+                node.onProposal(b);
+                assertThat(out.prepares).as("no PREPARE for B at a height where this node COMMITted A")
+                        .doesNotContain("1:" + b.getHash());
             } finally {
                 node.shutdown();
                 pbft.shutdown();
