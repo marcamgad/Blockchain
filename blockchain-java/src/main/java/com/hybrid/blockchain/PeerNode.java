@@ -759,6 +759,7 @@ public class PeerNode implements PBFTConsensus.PBFTMessenger {
                         peerManager.removePeer(remotePeerId);
                     }
                 }
+                closeOutbound(out);   // [HC-134]
                 String remoteIp = socket.getInetAddress().getHostAddress();
                 ipConnectionCounts.computeIfPresent(remoteIp, (ip, c) -> c > 1 ? c - 1 : null);
                 try {
@@ -768,15 +769,81 @@ public class PeerNode implements PBFTConsensus.PBFTMessenger {
         });
     }
 
-    private synchronized void sendMessage(DataOutputStream out, P2PMessage msg) {
-        try {
-            byte[] json = new ObjectMapper().writeValueAsBytes(msg);
-            out.writeInt(json.length);
-            out.write(json);
-            out.flush();
-        } catch (IOException e) {
-            // Socket will close and cleanup in handleConnection
+    // ── [HC-134] per-connection outbound queues ──────────────────────────────
+    // sendMessage was synchronized on this PeerNode and wrote to the socket on the caller's thread.
+    // A peer that kept its connection open and stopped reading blocked one writer inside it once
+    // its TCP buffer was full, and every other send (votes, proposals, relays, sync) waited on the
+    // same monitor: one Byzantine validator could stop the network. Now every connection has its
+    // own bounded queue and writer thread; a full queue closes that connection (which also
+    // unblocks a write stuck on it), and nothing else waits.
+
+    /** Frames queued per connection before a peer that does not read is disconnected. */
+    static final int OUTBOUND_QUEUE_CAPACITY = 4096;
+
+    private final Map<DataOutputStream, Outbound> outbound = new ConcurrentHashMap<>();
+
+    private final class Outbound implements Runnable {
+        final DataOutputStream out;
+        final java.util.concurrent.BlockingQueue<byte[]> queue =
+                new java.util.concurrent.LinkedBlockingQueue<>(OUTBOUND_QUEUE_CAPACITY);
+        volatile boolean closed;
+
+        Outbound(DataOutputStream out) {
+            this.out = out;
+            Thread t = new Thread(this, "p2p-writer");
+            t.setDaemon(true);
+            t.start();
         }
+
+        @Override
+        public void run() {
+            try {
+                while (!closed) {
+                    byte[] frame = queue.poll(1, java.util.concurrent.TimeUnit.SECONDS);
+                    if (frame == null) continue;
+                    out.writeInt(frame.length);
+                    out.write(frame);
+                    out.flush();
+                }
+            } catch (Exception e) {
+                // the socket closed or failed: handleConnection cleans up the connection
+            } finally {
+                close();
+            }
+        }
+
+        private final java.util.concurrent.atomic.AtomicBoolean stopped = new java.util.concurrent.atomic.AtomicBoolean();
+
+        void close() {
+            if (!stopped.compareAndSet(false, true)) return;   // idempotent
+            closed = true;
+            queue.clear();
+            outbound.remove(out, this);
+            try { out.close(); } catch (IOException ignored) { }   // also unblocks a stuck write
+        }
+    }
+
+    void sendMessage(DataOutputStream out, P2PMessage msg) {
+        if (out == null) return;
+        byte[] json;
+        try {
+            json = new ObjectMapper().writeValueAsBytes(msg);
+        } catch (IOException e) {
+            log.warn("[P2P] Cannot serialise {} message: {}", msg.getType(), e.getMessage());
+            return;
+        }
+        Outbound ob = outbound.computeIfAbsent(out, Outbound::new);
+        if (ob.closed) return;
+        if (!ob.queue.offer(json)) {
+            log.warn("[P2P] A peer is not reading ({} frames queued): disconnecting it", OUTBOUND_QUEUE_CAPACITY);
+            ob.close();
+        }
+    }
+
+    /** [HC-134] Stops the writer of a connection that ended. */
+    private void closeOutbound(DataOutputStream out) {
+        Outbound ob = out == null ? null : outbound.remove(out);
+        if (ob != null) ob.close();
     }
 
     private String performInboundHandshake(DataInputStream in, DataOutputStream out, byte[] localNonce) throws Exception {
@@ -1265,6 +1332,7 @@ public class PeerNode implements PBFTConsensus.PBFTMessenger {
     public void disconnectPeer(String peerId) {
         DataOutputStream out = peerConnections.remove(peerId);
         if (out != null) {
+            closeOutbound(out);   // [HC-134]
             try {
                 out.close();
                 log.info("[P2P] Disconnected peer: {}", peerId);
