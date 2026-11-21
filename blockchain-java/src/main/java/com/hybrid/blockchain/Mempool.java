@@ -46,6 +46,87 @@ public class Mempool {
     /** [HC-027] Always read the CURRENT committed state for nonce-gap checks. */
     public void setStateSupplier(java.util.function.Supplier<AccountState> supplier) { this.stateSupplier = supplier; }
 
+    // ── [HC-161, HC-162] per-entry metadata, kept in step with {@link #map} ──
+    /** Canonical encoded size per tx id (transactions are immutable once signed). */
+    private final Map<String, Integer> sizes = new HashMap<>();
+    /** When each tx id was admitted to this pool (local clock, for expiry). */
+    private final Map<String, Long> admittedAt = new HashMap<>();
+    /** sender -> nonce -> tx id. */
+    private final Map<String, TreeMap<Long, String>> bySender = new HashMap<>();
+
+    /**
+     * [HC-161] How long a transaction may wait without being included. A transaction whose
+     * predecessor never arrives can never become ready, and used to stay for ever.
+     */
+    public static final long TX_TTL_MS = 60L * 60 * 1000;
+    /** [HC-162] A replacement must pay at least this much more (per cent of the replaced fee, and at least 1). */
+    public static final int REPLACEMENT_BUMP_PERCENT = 10;
+
+    private void putEntry(Transaction tx) {
+        map.put(tx.getId(), tx);
+        sizes.put(tx.getId(), Math.max(1, tx.serializeCanonical().length));
+        admittedAt.put(tx.getId(), System.currentTimeMillis());
+        if (tx.getFrom() != null)
+            bySender.computeIfAbsent(tx.getFrom(), k -> new TreeMap<>()).put(tx.getNonce(), tx.getId());
+    }
+
+    private Transaction removeEntry(String id) {
+        Transaction tx = map.remove(id);
+        sizes.remove(id);
+        admittedAt.remove(id);
+        if (tx != null && tx.getFrom() != null) {
+            TreeMap<Long, String> nonces = bySender.get(tx.getFrom());
+            if (nonces != null) {
+                nonces.remove(tx.getNonce(), id);
+                if (nonces.isEmpty()) bySender.remove(tx.getFrom());
+            }
+        }
+        return tx;
+    }
+
+    /** [HC-162] Fee per canonical byte, from the cached size: no re-encoding per comparison. */
+    private double feeDensity(Transaction tx) {
+        Integer size = sizes.get(tx.getId());
+        return (double) tx.getFee() / (size != null ? size : Math.max(1, tx.serializeCanonical().length));
+    }
+
+    /**
+     * [HC-161] Drops every entry that can no longer be included: its nonce is already committed (by
+     * another transaction: a replacement that reached other nodes first, or a superseded one), or it
+     * waited longer than {@link #TX_TTL_MS}. Called after each applied block.
+     *
+     * @return the number of entries dropped
+     */
+    public int purgeStale(AccountState committed, long now) {
+        writeLock.lock();
+        try {
+            List<String> stale = new ArrayList<>();
+            for (Transaction tx : map.values()) {
+                boolean used = committed != null && tx.getFrom() != null && tx.getType() != Transaction.Type.UTXO
+                        && tx.getNonce() <= committed.getNonce(tx.getFrom());
+                Long at = admittedAt.get(tx.getId());
+                if (used || (at != null && now - at > TX_TTL_MS)) stale.add(tx.getId());
+            }
+            stale.forEach(this::removeEntry);
+            return stale.size();
+        } finally {
+            writeLock.unlock();
+        }
+    }
+
+    /** [HC-162] The pending transactions of one sender, by nonce (a copy), without scanning the pool. */
+    public List<Transaction> pendingFrom(String sender) {
+        readLock.lock();
+        try {
+            TreeMap<Long, String> nonces = bySender.get(sender);
+            List<Transaction> out = new ArrayList<>();
+            if (nonces != null) for (String id : nonces.values()) out.add(map.get(id));
+            return out;
+        } finally {
+            readLock.unlock();
+        }
+    }
+
     public Mempool(int maxSize) {
         this.maxSize = maxSize > 0 ? maxSize : 1000;
         this.map = new TreeMap<>();
@@ -107,7 +188,7 @@ public class Mempool {
     public void remove(String txid) {
         writeLock.lock();
         try {
-            map.remove(txid);
+            removeEntry(txid);
         } finally {
             writeLock.unlock();
         }
@@ -118,7 +199,7 @@ public class Mempool {
         try {
             List<Transaction> top = topInternal(n);
             for (Transaction tx : top) {
-                map.remove(tx.getId());
+                removeEntry(tx.getId());
             }
             return top;
         } finally {
@@ -136,7 +217,7 @@ public class Mempool {
         writeLock.lock();
         try {
             for (Transaction tx : txs) {
-                map.remove(tx.getId());
+                removeEntry(tx.getId());
             }
         } finally {
             writeLock.unlock();
@@ -150,6 +231,9 @@ public class Mempool {
         writeLock.lock();
         try {
             map.clear();
+            sizes.clear();
+            admittedAt.clear();
+            bySender.clear();
         } finally {
             writeLock.unlock();
         }
@@ -200,8 +284,7 @@ public class Mempool {
             }
 
             // Fee-density comparator for the priority queue
-            Comparator<Transaction> feeDensityComp = Comparator.<Transaction>comparingDouble(
-                    tx -> (double) tx.getFee() / Math.max(1, tx.serializeCanonical().length)).reversed();
+            Comparator<Transaction> feeDensityComp = Comparator.<Transaction>comparingDouble(this::feeDensity).reversed();   // [HC-162]
 
             PriorityQueue<Transaction> candidateQueue = new PriorityQueue<>(feeDensityComp);
             Map<String, Integer> senderNextIndex = new HashMap<>();
@@ -316,21 +399,18 @@ public class Mempool {
             }
         }
 
-        // Nonce replacement: evict same-sender/same-nonce tx only if new fee is higher
-        List<String> toRemove = new ArrayList<>();
-        for (Map.Entry<String, Transaction> entry : map.entrySet()) {
-            Transaction existing = entry.getValue();
-            if (existing.getType() == Transaction.Type.ACCOUNT
-                    && tx.getType() == Transaction.Type.ACCOUNT
-                    && existing.getFrom() != null
-                    && existing.getFrom().equals(tx.getFrom())
-                    && existing.getNonce() == tx.getNonce()) {
-                if (tx.getFee() <= existing.getFee())
-                    throw new IllegalArgumentException("Replacement fee too low");
-                toRemove.add(entry.getKey());
-            }
+        // Nonce replacement: evict same-sender/same-nonce tx only if the new fee is meaningfully
+        // higher. [HC-162] by the per-sender index (was a full scan), and with a minimum bump: a
+        // +1 replacement re-triggered the scan at almost no cost.
+        TreeMap<Long, String> senderNonces = bySender.get(tx.getFrom());
+        String sameNonceId = senderNonces == null ? null : senderNonces.get(tx.getNonce());
+        Transaction existing = sameNonceId == null ? null : map.get(sameNonceId);
+        if (existing != null && existing.getType() == Transaction.Type.ACCOUNT && tx.getType() == Transaction.Type.ACCOUNT) {
+            long bump = Math.max(1, existing.getFee() * REPLACEMENT_BUMP_PERCENT / 100);
+            if (tx.getFee() < existing.getFee() + bump)
+                throw new IllegalArgumentException("Replacement fee too low (needs at least " + (existing.getFee() + bump) + ")");
+            removeEntry(sameNonceId);
         }
-        toRemove.forEach(map::remove);
 
         // Eviction: remove the lowest-fee-density tx when pool is full
         if (map.size() >= maxSize) {
@@ -338,7 +418,7 @@ public class Mempool {
             double worstFeePerByte = Double.MAX_VALUE;
             for (Map.Entry<String, Transaction> entry : map.entrySet()) {
                 Transaction etx = entry.getValue();
-                double feePerByte = (double) etx.getFee() / Math.max(1, etx.serializeCanonical().length);
+                double feePerByte = feeDensity(etx);   // [HC-162] cached size
                 if (feePerByte < worstFeePerByte) {
                     worstFeePerByte = feePerByte;
                     worstId = entry.getKey();
@@ -348,17 +428,16 @@ public class Mempool {
             if (newFeePerByte <= worstFeePerByte)
                 throw new IllegalArgumentException("mempool full and fee too low");
             if (worstId != null)
-                map.remove(worstId);
+                removeEntry(worstId);
         }
 
-        map.put(tx.getId(), tx);
+        putEntry(tx);
         return true;
     }
 
     private List<Transaction> topInternal(int n) {
         return map.values().stream()
-                .sorted(Comparator.<Transaction>comparingDouble(
-                        tx -> (double) tx.getFee() / Math.max(1, tx.serializeCanonical().length)).reversed())
+                .sorted(Comparator.<Transaction>comparingDouble(this::feeDensity).reversed())   // [HC-162]
                 .limit(n)
                 .collect(Collectors.toList());
     }

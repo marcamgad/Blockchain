@@ -301,8 +301,8 @@ public class Blockchain {
     public long nextNonce(String address) {
         long next = state.getNonce(address) + 1;
         if (mempool != null) {
-            for (Transaction ptx : mempool.toArray()) {
-                if (address.equals(ptx.getFrom())) next = Math.max(next, ptx.getNonce() + 1);
+            for (Transaction ptx : mempool.pendingFrom(address)) {   // [HC-162] per-sender index
+                next = Math.max(next, ptx.getNonce() + 1);
             }
         }
         return next;
@@ -339,9 +339,9 @@ public class Blockchain {
         java.util.Set<Long> taken = new java.util.HashSet<>();
         long expected = committed + 1;
         if (mempool != null) {
-            for (Transaction ptx : mempool.toArray()) {
-                // [HC-025] a pending tx must not count itself
-                if (tx.getFrom().equals(ptx.getFrom()) && !ptx.getId().equals(tx.getId())) {
+            for (Transaction ptx : mempool.pendingFrom(tx.getFrom())) {   // [HC-162] per-sender index
+                // [HC-025] a pending tx must not count itself; [HC-161] nor a nonce already committed
+                if (!ptx.getId().equals(tx.getId()) && ptx.getNonce() > committed) {
                     taken.add(ptx.getNonce());
                     expected = Math.max(expected, ptx.getNonce() + 1);
                 }
@@ -1196,6 +1196,7 @@ public class Blockchain {
         for (String appliedId : appliedTxIds) {
             mempool.remove(appliedId);
         }
+        mempool.purgeStale(state, System.currentTimeMillis());   // [HC-161] superseded / expired entries
 
         // Update base fee for next block
         long currentBaseFee = feeMarket.getCurrentBaseFee(storage);
@@ -1344,8 +1345,11 @@ public class Blockchain {
 
                 // Effective balance = committed balance - pending spends in mempool
                 long pendingSpend = 0;
-                for (Transaction ptx : mempool.toArray()) {
-                    if (tx.getFrom().equals(ptx.getFrom())) {
+                long committedNonce = state.getNonce(tx.getFrom());
+                for (Transaction ptx : mempool.pendingFrom(tx.getFrom())) {   // [HC-162] per-sender index
+                    // [HC-161] an entry whose nonce is already committed can never be included: it
+                    // used to lock the sender's balance on this node until a restart
+                    if (ptx.getNonce() > committedNonce) {
                         try {
                             pendingSpend = Math.addExact(pendingSpend, nativeSpend(ptx));   // [HC-146]
                         } catch (ArithmeticException e) {
