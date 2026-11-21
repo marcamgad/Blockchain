@@ -52,6 +52,35 @@ public class TokenRegistry {
     /** The block was rejected: drop every staged change. */
     public synchronized void rollbackBlock() { staged = null; }
 
+    // ── [HC-174] block-building simulation layer ─────────────────────────────
+    // createBlock simulates every candidate on a cloned state, but the registry was not cloned:
+    // in simulation a TOKEN_MINT checked the cap against the COMMITTED totalMinted and never
+    // advanced it, and a TOKEN_REGISTER stored nothing. Two mints exceeding the cap together were
+    // both included, and every node then failed to apply the honest leader's block (chain halt).
+    // While a simulation is open, simulated changes are kept here, visible only to the
+    // simulating thread, and discarded at the end.
+    private final ThreadLocal<Map<String, TokenInfo>> simulated = new ThreadLocal<>();
+
+    /** Opens (or restarts) the simulation layer of the calling thread. */
+    public synchronized void beginSimulation() { simulated.set(new HashMap<>()); }
+
+    /** Discards the simulation layer of the calling thread. */
+    public synchronized void endSimulation() { simulated.remove(); }
+
+    /** Applies a simulated change, if a simulation is open; returns false otherwise. */
+    private boolean simulate(TokenInfo info, long mintedDelta) {
+        Map<String, TokenInfo> sim = simulated.get();
+        if (sim == null) return false;
+        TokenInfo copy = sim.get(info.tokenId);
+        if (copy == null) {
+            copy = new TokenInfo(info.tokenId, info.name, info.symbol, info.decimals, info.maxSupply, info.owner);
+            copy.totalMinted = info.totalMinted;
+        }
+        copy.totalMinted = Math.addExact(copy.totalMinted, mintedDelta);
+        sim.put(copy.tokenId, copy);
+        return true;
+    }
+
     /** Copy-on-write while staging, so the committed TokenInfo is never mutated in place. */
     private TokenInfo writable(TokenInfo info) {
         if (staged == null) return info;
@@ -134,6 +163,8 @@ public class TokenRegistry {
         if (!isSimulation) {
             store(info);   // [HC-024] staged while a block is being applied
             log.info("[TokenRegistry] Registered token: {} ({})", name, tokenId);
+        } else {
+            simulate(info, 0);   // [HC-174]
         }
     }
 
@@ -162,6 +193,8 @@ public class TokenRegistry {
             w.totalMinted = Math.addExact(w.totalMinted, amount);
             store(w);
             log.info("[TokenRegistry] Minted {} of {} to {}", amount, tokenId, to);
+        } else {
+            simulate(info, amount);   // [HC-174]
         }
     }
 
@@ -189,6 +222,9 @@ public class TokenRegistry {
                 store(w);
             }
             log.info("[TokenRegistry] Burned {} of {} from {}", amount, tokenId, from);
+        } else {
+            TokenInfo info = getTokenInfo(tokenId);
+            if (info != null && info.totalMinted >= amount) simulate(info, -amount);   // [HC-174] same rule as apply
         }
     }
 
@@ -241,6 +277,8 @@ public class TokenRegistry {
      * (Reentrant: the mutating methods call this via {@code requireToken}.)
      */
     public synchronized TokenInfo getTokenInfo(String tokenId) {
+        Map<String, TokenInfo> sim = simulated.get();
+        if (sim != null && sim.containsKey(tokenId)) return sim.get(tokenId);   // [HC-174]
         if (staged != null && staged.containsKey(tokenId)) return staged.get(tokenId);   // [HC-024]
         TokenInfo cached = tokenCache.get(tokenId);
         if (cached != null) return cached;

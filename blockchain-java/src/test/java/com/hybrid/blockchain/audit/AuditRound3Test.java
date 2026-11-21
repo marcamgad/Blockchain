@@ -169,4 +169,37 @@ class AuditRound3Test {
         assertThat(t).as("no Error escapes").isNull();
         assertThat(st.getAccountStorage(addr[n - 1]).getOrDefault(1L, 0L)).as("the deepest contract never ran").isZero();
     }
+
+    /**
+     * [HC-174] Two mints that together exceed a token's cap: the honest leader must build a block
+     * that every node can apply (it includes only the mint that fits).
+     */
+    @Test
+    void hc174_theLeaderNeverIncludesMintsBeyondTheCap() throws Exception {
+        try (LedgerPoCFixture f = new LedgerPoCFixture()) {
+            TestKeyPair a = new TestKeyPair(17401);
+            f.fund(a.getAddress());
+            long fee = Math.max(1, f.chain.getCurrentBaseFee());
+            long n = f.chain.getNonce(a.getAddress());
+            String meta = "{\"tokenId\":\"T174\",\"name\":\"t\",\"symbol\":\"T\",\"decimals\":0,\"maxSupply\":10}";
+            f.chain.addTransaction(new Transaction.Builder().type(Transaction.Type.TOKEN_REGISTER).from(a.getAddress())
+                    .to(a.getAddress()).amount(0).fee(fee).nonce(++n).data(meta.getBytes(StandardCharsets.UTF_8))
+                    .sign(a.getPrivateKey(), a.getPublicKey()));
+            f.propose();
+            for (int i = 0; i < 2; i++) {
+                f.chain.addTransaction(new Transaction.Builder().type(Transaction.Type.TOKEN_MINT).from(a.getAddress())
+                        .to(a.getAddress()).amount(6).fee(fee).nonce(++n).data("T174".getBytes(StandardCharsets.UTF_8))
+                        .sign(a.getPrivateKey(), a.getPublicKey()));
+            }
+            int heightBefore = f.chain.getHeight();
+            Block b = f.propose();   // createBlock, commit, apply: must not throw
+            assertThat(f.chain.getHeight()).isEqualTo(heightBefore + 1);
+            assertThat(b.getTransactions().stream().filter(t -> t.getType() == Transaction.Type.TOKEN_MINT).count()).isEqualTo(1);
+            assertThat(f.chain.getTokenRegistry().getTokenInfo("T174").totalMinted).isEqualTo(6);
+            assertThat(f.chain.getState().getTokenBalance(a.getAddress(), "T174")).isEqualTo(6);
+            // the chain keeps going: the next proposal is applicable too
+            f.propose();
+            assertThat(f.chain.getHeight()).isEqualTo(heightBefore + 2);
+        }
+    }
 }

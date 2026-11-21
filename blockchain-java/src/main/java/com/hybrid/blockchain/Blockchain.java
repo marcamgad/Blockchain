@@ -1380,6 +1380,8 @@ public class Blockchain {
             AccountState clonedState = state.cloneState();
             UTXOSet clonedUtxo = UTXOSet.fromMap(utxo.toJSON());
             clonedState.setBlockHeight(nextIndex);
+            // [HC-174] the token registry is simulated with the state (ended in the finally below)
+            if (tokenRegistry != null) tokenRegistry.beginSimulation();
             // Strictly monotonic: applyBlockInternal rejects timestamp <= previous, so two
             // blocks produced within the same millisecond must not share a timestamp.
             long timestamp = Math.max(System.currentTimeMillis(), prev.getTimestamp() + 1);
@@ -1441,6 +1443,7 @@ public class Blockchain {
                     // Rebuild the simulation from the transactions actually included.
                     AccountState replayState = state.cloneState();
                     UTXOSet replayUtxo = UTXOSet.fromMap(utxo.toJSON());
+                    if (tokenRegistry != null) tokenRegistry.beginSimulation();   // [HC-174] replay from scratch
                     replayState.setBlockHeight(nextIndex);
                     for (Transaction included : txsToInclude) {
                         try {
@@ -1481,6 +1484,7 @@ public class Blockchain {
             newBlock.setHash(newBlock.calculateHash());
             return newBlock;
         } finally {
+            if (tokenRegistry != null) tokenRegistry.endSimulation();   // [HC-174]
             lock.writeLock().unlock();
         }
     }
