@@ -52,7 +52,15 @@ public final class SensorReadings {
             JsonNode n = DECIMAL_MAPPER.readTree(payload);
             if (n != null && n.isObject()) n = n.get("value");
             if (n == null || !n.isNumber()) return null;
-            BigDecimal milli = n.decimalValue().movePointRight(3).setScale(0, RoundingMode.HALF_EVEN);
+            BigDecimal d = n.decimalValue();
+            // [HC-173] bound the magnitude BEFORE scaling: "1e40000000" is a tiny BigDecimal (scale
+            // -40,000,000), and setScale(0) materialised its 133-million-bit unscaled value (about
+            // 90 s per reading, on every validator). Same results as before, in O(payload) time.
+            if (d.signum() == 0) return 0L;
+            long intDigits = (long) d.precision() - d.scale();   // |d| < 10^intDigits
+            if (intDigits > 16) return null;                     // |d| * 1000 >= 10^19 > Long.MAX_VALUE: null, as before
+            if (intDigits < -4) return 0L;                       // |d| * 1000 < 0.1: rounds to 0 (as before)
+            BigDecimal milli = d.movePointRight(3).setScale(0, RoundingMode.HALF_EVEN);
             long v = milli.longValueExact();
             return v == NO_READING ? null : v;
         } catch (Exception e) {

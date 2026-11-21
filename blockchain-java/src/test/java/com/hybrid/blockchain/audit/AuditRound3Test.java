@@ -226,4 +226,26 @@ class AuditRound3Test {
             f.commitAndApply(good);   // and the block it accepted really applies
         }
     }
+
+    /**
+     * [HC-173] Parsing a sensor reading is O(payload): an exponent of 40 million used to make
+     * every validator compute for about 90 s per transaction. The results are unchanged.
+     */
+    @Test
+    void hc173_hugeExponentsParseInstantly() {
+        com.hybrid.blockchain.lifecycle.SensorReadings.parseMilli("1.5".getBytes(StandardCharsets.UTF_8));   // class loading, not timed
+        String[] slow = {"1e40000000", "-1e40000000", "1e-40000000", "{\"value\":9e999999}", "123.4e-99999999"};
+        for (String p : slow) {
+            long t0 = System.nanoTime();
+            Long v = com.hybrid.blockchain.lifecycle.SensorReadings.parseMilli(p.getBytes(StandardCharsets.UTF_8));
+            long ms = (System.nanoTime() - t0) / 1_000_000;
+            assertThat(ms).as(p + " took " + ms + " ms").isLessThan(200);
+            if (p.contains("e-")) assertThat(v).as(p).isEqualTo(0L);
+            else assertThat(v).as(p).isNull();
+        }
+        assertThat(com.hybrid.blockchain.lifecycle.SensorReadings.parseMilli("21.5".getBytes(StandardCharsets.UTF_8))).isEqualTo(21_500L);
+        assertThat(com.hybrid.blockchain.lifecycle.SensorReadings.parseMilli("{\"value\":-0.0015}".getBytes(StandardCharsets.UTF_8))).isEqualTo(-2L);
+        assertThat(com.hybrid.blockchain.lifecycle.SensorReadings.parseMilli("9.3e15".getBytes(StandardCharsets.UTF_8))).isNull();   // > Long.MAX_VALUE milli
+        assertThat(com.hybrid.blockchain.lifecycle.SensorReadings.parseMilli("9.2e15".getBytes(StandardCharsets.UTF_8))).isEqualTo(9_200_000_000_000_000_000L);
+    }
 }
