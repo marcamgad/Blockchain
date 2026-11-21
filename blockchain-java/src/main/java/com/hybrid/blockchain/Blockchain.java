@@ -359,6 +359,13 @@ public class Blockchain {
     public void validateTransaction(Transaction tx, boolean skipNonce) throws Exception {
         if (tx.getType() == Transaction.Type.MINT && tx.getFrom() != null)
             throw new Exception("MINT must be system-initiated");
+        // [HC-141] these five types used to accept a missing sender (an ACCOUNT one credited any
+        // amount from nothing); every other type already refuses it with its own message
+        if (tx.getFrom() == null && getHeight() + 1 >= Config.SENDERLESS_MINT_ONLY_ACTIVATION_HEIGHT
+                && (tx.getType() == Transaction.Type.ACCOUNT || tx.getType() == Transaction.Type.CONTRACT
+                    || tx.getType() == Transaction.Type.IOT_MANAGEMENT || tx.getType() == Transaction.Type.FEDERATED_UPDATE
+                    || tx.getType() == Transaction.Type.FEDERATED_COMMIT))
+            throw new Exception("[HC-141] Only a MINT may have no sender: " + tx.getType());
         if (Crypto.isHybridAddress(tx.getFrom()) && getHeight() + 1 < Config.HYBRID_ADDRESS_ACTIVATION_HEIGHT)
             throw new Exception("Hybrid (hq) addresses are not active before height " + Config.HYBRID_ADDRESS_ACTIVATION_HEIGHT);
         if (tx.getFrom() != null && !tx.verify())
@@ -2132,6 +2139,23 @@ public class Blockchain {
         }
         if (block.getTimestamp() > System.currentTimeMillis() + Config.MAX_TIMESTAMP_DRIFT)
             throw new BlockValidationException("Block timestamp too far in future", block.getHash(), block.getIndex());
+
+        if (block.getTransactions() != null && block.getIndex() >= Config.SENDERLESS_MINT_ONLY_ACTIVATION_HEIGHT) {
+            // [HC-141] structural supply rules, checked before any vote: the only sender-less
+            // transaction is one MINT, paid to the proposer (HC-016)
+            int mints = 0;
+            for (Transaction tx : block.getTransactions()) {
+                if (tx.getType() == Transaction.Type.MINT) {
+                    mints++;
+                    if (tx.getFrom() != null || !block.getValidatorId().equals(tx.getTo()))
+                        throw new BlockValidationException("MINT must be sender-less and pay the proposer", block.getHash(), block.getIndex());
+                } else if (tx.getFrom() == null) {
+                    throw new BlockValidationException("[HC-141] Only a MINT may have no sender: " + tx.getType(), block.getHash(), block.getIndex());
+                }
+            }
+            if (mints > 1)
+                throw new BlockValidationException("At most one MINT per block, got " + mints, block.getHash(), block.getIndex());
+        }
 
         if (block.getTransactions() != null) {
             int currentBlockSize = 0;

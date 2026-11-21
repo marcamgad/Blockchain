@@ -90,6 +90,13 @@ public final class Config {
     public static final long PUF_RELAY_ACTIVATION_HEIGHT = 0L;
 
     /**
+     * [HC-141] From this height the only transaction without a sender is the block's single MINT.
+     * Before, an unsigned sender-less ACCOUNT (or CONTRACT, IOT_MANAGEMENT, FEDERATED_*) transaction
+     * inside a block was accepted, and an ACCOUNT one credited any amount. 0 = every new network.
+     */
+    public static final long SENDERLESS_MINT_ONLY_ACTIVATION_HEIGHT = 0L;
+
+    /**
      * [O-6] Protocol constant (not an environment flag: a per-node setting would change validity).
      * PRIVATE_TRANSFER moves no value, so it is rejected. Consensus rule: a chain that already
      * contains PRIVATE_TRANSFER transactions cannot be replayed by nodes with this rule.
