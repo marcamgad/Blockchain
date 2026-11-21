@@ -84,17 +84,20 @@ class PbftEdgeCasesTest {
     }
 
     @Test
-    @DisplayName("view changes: a bad signature is refused; a bad attached proof is dropped but the vote counts")
+    @DisplayName("view changes: a bad signature is refused; [HC-124] a signed but invalid attached proof refuses the message")
     void viewChangeRules() {
         PBFTConsensus.ViewChangeProof forged = new PBFTConsensus.ViewChangeProof(1, 0, k[1].getAddress(),
                 sig(PBFTConsensus.Phase.VIEW_CHANGE, 1, 0, "VIEW_CHANGE_PROOF", k[2]), null);
         assertThatThrownBy(() -> pbft.addViewChange(forged)).isInstanceOf(SecurityException.class);
         assertThatThrownBy(() -> pbft.addViewChange(null)).isInstanceOf(SecurityException.class);
 
+        // [HC-124] the proof is inside the signature now. The old rule (drop the proof, count the vote)
+        // is exactly what let a leader strip honest proofs; an invalid signed proof refuses the message.
+        PBFTConsensus.PreparedProof bad = proof(block(k[1], "A", 1), 0, 1);
         PBFTConsensus.ViewChangeProof withBadProof = new PBFTConsensus.ViewChangeProof(1, 0, k[1].getAddress(),
-                sig(PBFTConsensus.Phase.VIEW_CHANGE, 1, 0, "VIEW_CHANGE_PROOF", k[1]), proof(block(k[1], "A", 1), 0, 1));
-        pbft.addViewChange(withBadProof);
-        assertThat(withBadProof.prepared).as("invalid proof dropped").isNull();
+                sig(PBFTConsensus.Phase.VIEW_CHANGE, 1, 0, PBFTConsensus.viewChangeDigest(0, bad), k[1]), bad);
+        assertThatThrownBy(() -> pbft.addViewChange(withBadProof)).isInstanceOf(SecurityException.class)
+                .hasMessageContaining("invalid prepared proof");
     }
 
     private PBFTConsensus.NewViewProof newView(long view, TestKeyPair leader, List<PBFTConsensus.ViewChangeProof> vcs, Block chosen) {
@@ -114,7 +117,9 @@ class PbftEdgeCasesTest {
     }
 
     private PBFTConsensus.ViewChangeProof vc(long view, TestKeyPair t, PBFTConsensus.PreparedProof p) {
-        return new PBFTConsensus.ViewChangeProof(view, 0, t.getAddress(), sig(PBFTConsensus.Phase.VIEW_CHANGE, view, 0, "VIEW_CHANGE_PROOF", t), p);
+        // [HC-124] a VIEW_CHANGE signs its prepared proof
+        return new PBFTConsensus.ViewChangeProof(view, 0, t.getAddress(),
+                sig(PBFTConsensus.Phase.VIEW_CHANGE, view, 0, PBFTConsensus.viewChangeDigest(0, p), t), p);
     }
 
     private TestKeyPair leaderAfterViewChangeTo(long view) {

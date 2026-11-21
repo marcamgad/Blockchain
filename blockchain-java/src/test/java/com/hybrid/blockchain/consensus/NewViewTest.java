@@ -197,4 +197,49 @@ class NewViewTest {
         c.addPrepareVote(1, a.getHash(), v.getAddress(), vote(PBFTConsensus.Phase.PREPARE, 1, 1, a.getHash(), v));
         assertThat(c.getSlashedValidators()).contains(v.getAddress());
     }
+
+    @Test
+    @DisplayName("[HC-124] the prepared proof is covered by the VIEW_CHANGE signature: a leader cannot strip it")
+    void strippedPreparedProofIsRejected() {
+        String leader = leaderOfView1();
+        Block a = block(nodes.get(leader).selectLeader(0), "A");
+        String witness = others(leader).get(0);
+        prepareOn(witness, a, 3);
+        PBFTConsensus.NewViewProof nv = viewChange(leader, new ArrayList<>(List.of(leader, witness, others(leader).get(1))));
+        assertThat(nv.block).isNotNull();
+
+        // a Byzantine leader removes the witness's proof and re-proposes nothing
+        for (PBFTConsensus.ViewChangeProof vc : nv.viewChanges) vc.prepared = null;
+        nv.block = null;
+        PBFTConsensus.PBFTMessage m = new PBFTConsensus.PBFTMessage(PBFTConsensus.Phase.NEW_VIEW, 1, 1, "", leader);
+        m.sign(byId.get(leader).getPrivateKey());
+        nv.signature = com.hybrid.blockchain.HexUtils.encode(m.signature);
+        PBFTConsensus follower = nodes.get(others(leader).get(2));
+        assertThatThrownBy(() -> follower.acceptNewView(nv)).isInstanceOf(SecurityException.class);
+        assertThat(follower.getJustifiedHash(1)).isNull();
+    }
+
+    @Test
+    @DisplayName("[HC-123] one Byzantine VIEW_CHANGE with a huge lastSeq cannot move the resume height past the prepared block")
+    void inflatedLastSeqCannotSkipThePreparedBlock() {
+        String leader = leaderOfView1();
+        Block a = block(nodes.get(leader).selectLeader(0), "A");
+        String witness = others(leader).get(0);
+        String byzantine = others(leader).get(1);
+        prepareOn(witness, a, 3);
+        nodes.get(leader).triggerViewChange();
+        nodes.get(witness).triggerViewChange();
+        PBFTConsensus l = nodes.get(leader);
+        l.addViewChange(sentViewChanges.get(witness));
+        long inflated = 1_000_000_000L;
+        PBFTConsensus.ViewChangeProof byz = new PBFTConsensus.ViewChangeProof(1, inflated, byzantine,
+                com.hybrid.blockchain.HexUtils.encode(vote(PBFTConsensus.Phase.VIEW_CHANGE, 1, inflated, "VIEW_CHANGE_PROOF", byId.get(byzantine))),
+                null);
+        l.addViewChange(byz);
+        PBFTConsensus.NewViewProof nv = sentNewViews.get(leader);
+        assertThat(nv).isNotNull();
+        assertThat(nv.block).as("the prepared block is re-proposed").isNotNull();
+        assertThat(nv.block.getHash()).isEqualTo(a.getHash());
+        assertThat(nodes.get(others(leader).get(2)).acceptNewView(nv).getHash()).isEqualTo(a.getHash());
+    }
 }

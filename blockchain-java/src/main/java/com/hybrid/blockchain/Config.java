@@ -113,6 +113,14 @@ public final class Config {
     public static final long VM_SAFETY_ACTIVATION_HEIGHT = 0L;
 
     /**
+     * [HC-123, HC-124] From this height (the height a view change resumes at) a VIEW_CHANGE signs
+     * its prepared proof (height, hash, view), a VIEW_CHANGE with an invalid proof is rejected, and a
+     * new view resumes at the (f+1)-th highest reported lastSeq + 1 instead of the maximum, so f
+     * Byzantine reports cannot skip a prepared block. 0 = every new network.
+     */
+    public static final long VIEW_CHANGE_V2_ACTIVATION_HEIGHT = 0L;
+
+    /**
      * [O-6] Protocol constant (not an environment flag: a per-node setting would change validity).
      * PRIVATE_TRANSFER moves no value, so it is rejected. Consensus rule: a chain that already
      * contains PRIVATE_TRANSFER transactions cannot be replayed by nodes with this rule.

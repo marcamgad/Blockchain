@@ -805,7 +805,13 @@ public class PBFTConsensus implements Consensus {
         msg.signature = signature;
         if (!msg.verify(validators.get(validatorId)))
             throw new SecurityException("Invalid VIEW_CHANGE signature from " + validatorId);
+        recordViewChangeVote(msg);
+    }
 
+    /** Counts a VIEW_CHANGE whose signature the caller verified. */
+    private void recordViewChangeVote(PBFTMessage msg) {
+        long newView = msg.viewNumber;
+        String validatorId = msg.validatorId;
         viewChangeLog.computeIfAbsent(newView, k -> new ConcurrentHashMap<>())
                      .put(validatorId, msg);
         log.info("[PBFT] VIEW_CHANGE for view {} from {}", newView, validatorId);
@@ -847,11 +853,14 @@ public class PBFTConsensus implements Consensus {
         // once 2f+1 VIEW_CHANGE messages certify the change.
         log.info("[PBFT] Triggering view change {} → {} (penalty deferred to quorum)", viewNumber, nextView);
 
-        PBFTMessage vcMsg = new PBFTMessage(Phase.VIEW_CHANGE, nextView, lastCommittedSeq, "VIEW_CHANGE_PROOF", localValidatorId); // [FIX A4]
+        PreparedProof ownProof = localPreparedProof(lastCommittedSeq + 1);
+        // [HC-124] the signature covers the attached prepared proof
+        PBFTMessage vcMsg = new PBFTMessage(Phase.VIEW_CHANGE, nextView, lastCommittedSeq,
+                viewChangeDigest(lastCommittedSeq, ownProof), localValidatorId); // [FIX A4]
         if (localPrivateKey != null) {
             vcMsg.sign(localPrivateKey);
             ViewChangeProof vc = new ViewChangeProof(nextView, lastCommittedSeq, localValidatorId,
-                    HexUtils.encode(vcMsg.signature), localPreparedProof(lastCommittedSeq + 1));
+                    HexUtils.encode(vcMsg.signature), ownProof);
             viewChangeProofs.computeIfAbsent(nextView, k -> new ConcurrentHashMap<>()).put(localValidatorId, vc);
             if (messenger != null)
                 messenger.broadcastViewChangeProof(vc);
@@ -991,11 +1000,27 @@ public class PBFTConsensus implements Consensus {
         return valid.size() >= quorumSize();
     }
 
+    /** Whether the view-change v2 rules (HC-123, HC-124) apply to a view change resuming after {@code lastSeq}. */
+    static boolean viewChangeV2(long lastSeq) {
+        return lastSeq + 1 >= com.hybrid.blockchain.Config.VIEW_CHANGE_V2_ACTIVATION_HEIGHT;
+    }
+
+    /**
+     * [HC-124] What a VIEW_CHANGE signs in its block-hash field: "VIEW_CHANGE_PROOF", followed by
+     * the attached prepared proof's height, hash and view. Before, the proof was outside the
+     * signature, so a Byzantine leader could strip the honest proofs from a NEW_VIEW and re-propose
+     * nothing (or its own block) at a height where a block was prepared.
+     */
+    static String viewChangeDigest(long lastSeq, PreparedProof p) {
+        if (p == null || !viewChangeV2(lastSeq)) return "VIEW_CHANGE_PROOF";
+        return "VIEW_CHANGE_PROOF|" + p.seq + "|" + p.blockHash + "|" + p.view();
+    }
+
     private boolean verifyViewChangeSignature(ViewChangeProof vc) {
         if (vc == null || vc.validatorId == null || vc.signature == null) return false;
         byte[] key = validators.get(vc.validatorId);
         if (key == null) return false;
-        PBFTMessage m = new PBFTMessage(Phase.VIEW_CHANGE, vc.newView, vc.lastSeq, "VIEW_CHANGE_PROOF", vc.validatorId);
+        PBFTMessage m = new PBFTMessage(Phase.VIEW_CHANGE, vc.newView, vc.lastSeq, viewChangeDigest(vc.lastSeq, vc.prepared), vc.validatorId);
         try {
             m.signature = com.hybrid.blockchain.HexUtils.decode(vc.signature);
         } catch (Exception e) {
@@ -1012,18 +1037,40 @@ public class PBFTConsensus implements Consensus {
         if (!verifyViewChangeSignature(vc))
             throw new SecurityException("Invalid VIEW_CHANGE signature from " + (vc == null ? null : vc.validatorId));
         if (vc.prepared != null && !verifyPreparedProof(vc.prepared)) {
+            if (viewChangeV2(vc.lastSeq))   // [HC-124] the proof is signed: an invalid one invalidates the message
+                throw new SecurityException("VIEW_CHANGE from " + vc.validatorId + " carries an invalid prepared proof");
             log.warn("[PBFT] VIEW_CHANGE from {} carried an invalid prepared proof; ignoring the proof", vc.validatorId);
             vc.prepared = null;
         }
         viewChangeProofs.computeIfAbsent(vc.newView, k -> new ConcurrentHashMap<>()).put(vc.validatorId, vc);
-        addViewChangeVote(vc.newView, vc.lastSeq, vc.validatorId, com.hybrid.blockchain.HexUtils.decode(vc.signature));
+        PBFTMessage vote = new PBFTMessage(Phase.VIEW_CHANGE, vc.newView, vc.lastSeq,
+                viewChangeDigest(vc.lastSeq, vc.prepared), vc.validatorId);
+        vote.signature = com.hybrid.blockchain.HexUtils.decode(vc.signature);
+        ensureKnownValidator(vc.validatorId);
+        recordViewChangeVote(vote);   // signature verified above
     }
 
-    /** The height a new view resumes at, from a set of view changes. */
-    private static long resumeSeq(Collection<ViewChangeProof> vcs) {
+    /**
+     * The height a new view resumes at, from a set of view changes.
+     *
+     * <p>[HC-123] lastSeq is self-reported. The maximum used to decide, so ONE Byzantine view change
+     * with lastSeq = 10^9 moved the resume height past a prepared block, which was then never
+     * re-proposed. Now the (f+1)-th highest lastSeq decides: at least one of the f+1 highest is
+     * honest, so f Byzantine reports cannot raise it above an honest node's height. A resume height
+     * below some honest node's committed height is safe: the HC-132 commit lock stops another block
+     * there, and sync delivers the committed one.
+     */
+    private long resumeSeq(Collection<ViewChangeProof> vcs) {
         long max = 0;
-        for (ViewChangeProof vc : vcs) max = Math.max(max, vc.lastSeq);
-        return max + 1;
+        List<Long> seqs = new ArrayList<>();
+        for (ViewChangeProof vc : vcs) {
+            max = Math.max(max, vc.lastSeq);
+            seqs.add(vc.lastSeq);
+        }
+        if (!viewChangeV2(max) || seqs.isEmpty()) return max + 1;
+        seqs.sort(Collections.reverseOrder());
+        int f = maxFaulty(validators.size());
+        return seqs.get(Math.min(f, seqs.size() - 1)) + 1;
     }
 
     /**
@@ -1087,7 +1134,10 @@ public class PBFTConsensus implements Consensus {
         for (ViewChangeProof vc : nv.viewChanges) {
             if (vc == null || vc.newView != nv.newView || distinct.containsKey(vc.validatorId)) continue;
             if (!verifyViewChangeSignature(vc)) continue;
-            if (vc.prepared != null && !verifyPreparedProof(vc.prepared)) vc.prepared = null;
+            if (vc.prepared != null && !verifyPreparedProof(vc.prepared)) {
+                if (viewChangeV2(vc.lastSeq)) continue;   // [HC-124] signed proof invalid: the message does not count
+                vc.prepared = null;
+            }
             distinct.put(vc.validatorId, vc);
         }
         if (distinct.size() < quorumSize())
