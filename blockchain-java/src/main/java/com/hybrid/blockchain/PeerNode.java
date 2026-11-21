@@ -935,6 +935,15 @@ public class PeerNode implements PBFTConsensus.PBFTMessenger {
                             hash, seq, block.getTimestamp(), Config.MAX_TIMESTAMP_DRIFT);
                     return;
                 }
+                // [HC-140] execute before voting: validateBlock above is structural only, so a quorum
+                // used to commit blocks no node could apply, which locked the height for ever. Checked
+                // before the vote is reserved, so a bad proposal does not use up this view's vote.
+                try {
+                    blockchain.verifyExecution(block);
+                } catch (Exception notApplicable) {
+                    log.warn("[PBFT] Ignoring proposal {} at seq {}: {}", hash, seq, notApplicable.getMessage());
+                    return;
+                }
                 if (!pbft.reserveOwnVote(PBFTConsensus.Phase.PREPARE, view, seq, hash)) {
                     log.warn("[PBFT] Ignoring proposal {} at seq {}: already PREPAREd another block in view {}",
                             hash, seq, view);
@@ -1091,6 +1100,7 @@ public class PeerNode implements PBFTConsensus.PBFTMessenger {
         long seq = block.getIndex();
         if (seq != blockchain.getHeight() + 1) return;   // already applied, or we are behind: sync handles it
         blockchain.validateBlock(block);
+        blockchain.verifyExecution(block);   // [HC-140] a re-proposed block is executed before the vote too
         long view = pbft.getViewNumber();
         // [HC-087] the re-proposed block keeps its original proposer (acceptNewView checked the new
         // leader's NEW_VIEW); still at most one PREPARE per (view, height)

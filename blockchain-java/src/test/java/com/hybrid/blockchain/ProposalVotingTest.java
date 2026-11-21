@@ -14,6 +14,7 @@ import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowable;
 
 /**
  * [HC-087] Found while writing docs/ARCHITECTURE_DEEP_DIVE.md. A validator PREPARE-voted on every
@@ -55,7 +56,11 @@ class ProposalVotingTest {
 
     private static Block proposal(Blockchain chain, TestKeyPair proposer, long timestamp) {
         Block tip = chain.getLatestBlock();
-        Block b = new Block(tip.getIndex() + 1, timestamp, new ArrayList<>(), tip.getHash(), tip.getDifficulty(), tip.getStateRoot());
+        // [HC-140] validators execute a proposal before voting: an honest empty block commits to the
+        // post-state root at its own height (before, the tip's root was used, which no node can apply)
+        AccountState post = chain.getState().cloneState();
+        post.setBlockHeight(tip.getIndex() + 1);
+        Block b = new Block(tip.getIndex() + 1, timestamp, new ArrayList<>(), tip.getHash(), tip.getDifficulty(), post.calculateStateRoot());
         b.setValidatorId(proposer.getAddress());
         b.setHash(b.calculateHash());
         b.setSignature(Crypto.sign(b.signingDigest(), proposer.getPrivateKey()));
@@ -122,6 +127,47 @@ class ProposalVotingTest {
                 // (d) the proposer guard: this height already has our vote in this view
                 assertThat(pbft.hasOwnVote(PBFTConsensus.Phase.PREPARE, pbft.getViewNumber(), 1)).isTrue();
                 assertThat(pbft.hasOwnVote(PBFTConsensus.Phase.PREPARE, pbft.getViewNumber(), 2)).isFalse();
+            } finally {
+                node.shutdown();
+                pbft.shutdown();
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("[HC-140] a validator executes the leader's proposal before it PREPAREs: a wrong state root gets no vote")
+    void noVoteForAnUnexecutableProposal() throws Exception {
+        TestKeyPair[] k = {new TestKeyPair(8721), new TestKeyPair(8722), new TestKeyPair(8723), new TestKeyPair(8724)};
+        Map<String, byte[]> set = new HashMap<>();
+        for (TestKeyPair t : k) set.put(t.getAddress(), t.getPublicKey());
+        PBFTConsensus probe = new PBFTConsensus(set, k[0].getAddress(), k[0].getPrivateKey());
+        String leaderId = probe.getCurrentLeader();
+        probe.shutdown();
+        TestKeyPair leader = null, local = null;
+        for (TestKeyPair t : k) {
+            if (t.getAddress().equals(leaderId)) leader = t;
+            else if (local == null) local = t;
+        }
+        try (ChainFixture fx = new ChainFixture()) {
+            PBFTConsensus pbft = new PBFTConsensus(set, local.getAddress(), local.getPrivateKey());
+            fx.getBlockchain().setConsensus(pbft);
+            fx.getBlockchain().init();
+            Captured out = new Captured();
+            pbft.setMessenger(out);
+            java.security.KeyPairGenerator g = java.security.KeyPairGenerator.getInstance("EC", "BC");
+            g.initialize(new java.security.spec.ECGenParameterSpec("secp256r1"));
+            PeerNode node = new PeerNode(9072, fx.getBlockchain(), pbft, local.getPrivateKey(), g.generateKeyPair(),
+                    new com.hybrid.blockchain.security.CertificateAuthority(Crypto.hash("test-network-ca".getBytes())));
+            try {
+                Block tip = fx.getBlockchain().getLatestBlock();
+                Block bad = new Block(tip.getIndex() + 1, System.currentTimeMillis(), new ArrayList<>(), tip.getHash(),
+                        tip.getDifficulty(), "ab".repeat(32));
+                bad.setValidatorId(leader.getAddress());
+                bad.setHash(bad.calculateHash());
+                bad.setSignature(Crypto.sign(bad.signingDigest(), leader.getPrivateKey()));
+                catchThrowable(() -> node.onProposal(bad));
+                assertThat(out.prepares).as("no PREPARE for a block no node can apply").isEmpty();
+                assertThat(pbft.hasOwnVote(PBFTConsensus.Phase.PREPARE, pbft.getViewNumber(), 1)).isFalse();
             } finally {
                 node.shutdown();
                 pbft.shutdown();

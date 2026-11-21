@@ -202,4 +202,28 @@ class AuditRound3Test {
             assertThat(f.chain.getHeight()).isEqualTo(heightBefore + 2);
         }
     }
+
+    /**
+     * [HC-140] The pre-vote check executes the block: a proposal whose state root no execution
+     * produces, or that holds an inapplicable transaction, is refused before any vote; an honest
+     * block passes and leaves the live state untouched.
+     */
+    @Test
+    void hc140_thePreVoteCheckExecutesTheBlock() throws Exception {
+        try (LedgerPoCFixture f = new LedgerPoCFixture()) {
+            String v0 = LedgerPoCFixture.VALIDATORS[0].getAddress();
+            Block bad = f.build(List.of(LedgerPoCFixture.mint(v0, f.scheduledReward())), 0);
+            bad.setStateRoot("ab".repeat(32));
+            bad.setHash(bad.calculateHash());
+            bad.setSignature(Crypto.sign(bad.signingDigest(), LedgerPoCFixture.VALIDATORS[0].getPrivateKey()));
+            f.chain.validateBlock(bad);   // structurally fine
+            assertThat(catchThrowable(() -> f.chain.verifyExecution(bad))).hasMessageContaining("state root");
+
+            String rootBefore = f.chain.getState().calculateStateRoot();
+            Block good = f.build(List.of(LedgerPoCFixture.mint(v0, f.scheduledReward())), 0);
+            f.chain.verifyExecution(good);
+            assertThat(f.chain.getState().calculateStateRoot()).as("dry run leaves the live state alone").isEqualTo(rootBefore);
+            f.commitAndApply(good);   // and the block it accepted really applies
+        }
+    }
 }

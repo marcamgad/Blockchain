@@ -956,28 +956,13 @@ public class Blockchain {
         }
     }
 
-    private void applyBlockInternal(Block block, Block latest) throws Exception {
-        validateBlock(block);
-
-        if (!block.getPrevHash().equals(latest.getHash()))
-            throw new Exception("Hash mismatch: block " + block.getIndex() + " references " + block.getPrevHash() + " but tip is " + latest.getHash());
-        if (block.getTimestamp() > System.currentTimeMillis() + Config.MAX_TIMESTAMP_DRIFT)
-            throw new Exception("Block timestamp too far in future");
-        if (block.getTimestamp() <= latest.getTimestamp())
-            throw new Exception("Block timestamp older than previous block");
-        if (!calculateTxRoot(block.getTransactions()).equals(block.getTxRoot()))
-            throw new Exception("Invalid tx root");
-
-        if (!consensus.isValidator(block.getValidatorId()))
-            throw new Exception("Unknown validator");
-
-        Validator validator = consensus.getValidators().stream()
-                .filter(v -> v.getId().equals(block.getValidatorId()))
-                .findFirst().orElseThrow(() -> new Exception("Validator not found"));
-
-        if (!consensus.verifyBlock(block, validator))
-            throw new Exception("Invalid validator signature");
-
+    /**
+     * The transaction rules of a block, before execution: the supply rule (HC-016), the per-sender
+     * nonce sequence and every transaction's own rules at the block's time. Returns the
+     * transactions in execution order. Shared by {@link #applyBlockInternal} and
+     * {@link #verifyExecution} (HC-140), so the pre-vote check and apply cannot drift apart.
+     */
+    private java.util.List<Transaction> checkedSortedTransactions(Block block) throws Exception {
         // [HC-016] Supply rule: at most one MINT per block, paid to the block's proposer.
         int mintCount = 0;
         for (Transaction tx : block.getTransactions()) {
@@ -1016,6 +1001,81 @@ public class Blockchain {
         } finally {
             validationTimestamp = 0;
         }
+        return sortedTxs;
+    }
+
+    /**
+     * [HC-140] Executes {@code block} on copies of the state and checks it would be applied:
+     * every transaction applicable, and the post-state root equal to the block's. Validators call
+     * this BEFORE they PREPARE. Before, the only pre-vote check was structural (validateBlock), so a
+     * quorum could commit a block that no node could apply, and the height was locked for ever.
+     * Nothing of the live state, the token registry or storage changes.
+     *
+     * @throws Exception if the block cannot be applied on top of the current tip
+     */
+    public void verifyExecution(Block block) throws Exception {
+        lock.writeLock().lock();   // same lock as createBlock: the simulation layers are per call
+        try {
+            Block latest = getLatestBlock();
+            if (block.getIndex() != latest.getIndex() + 1 || !block.getPrevHash().equals(latest.getHash()))
+                throw new Exception("Block does not extend the tip");
+            if (block.getTimestamp() <= latest.getTimestamp())
+                throw new Exception("Block timestamp older than previous block");
+            java.util.List<Transaction> sortedTxs = checkedSortedTransactions(block);
+
+            AccountState simState = state.cloneState();
+            UTXOSet simUtxo = UTXOSet.fromMap(utxo.toJSON());
+            simState.setBlockHeight(block.getIndex());
+            if (tokenRegistry != null) tokenRegistry.beginSimulation();
+            try {
+                long totalFees = 0;
+                for (Transaction tx : sortedTxs) {
+                    try {
+                        applyTransactionToState(simState, simUtxo, tx, block.getIndex(), block.getTimestamp(),
+                                block.getHash(), new ArrayList<>());
+                    } catch (RevertException | ChargedFailureException charged) {
+                        // a reverted or failed call: fee and nonce charged, as in applyBlockInternal
+                    } catch (Exception | StackOverflowError e) {
+                        throw new Exception("Block " + block.getIndex() + " contains an inapplicable transaction "
+                                + tx.getId() + ": " + e.getMessage(), e);
+                    }
+                    totalFees = Math.addExact(totalFees, tx.getFee());
+                }
+                if (totalFees > 0) simState.credit(block.getValidatorId(), totalFees);
+                String root = simState.calculateStateRoot();
+                if (!root.equals(block.getStateRoot()))
+                    throw new Exception("Invalid state root: expected " + block.getStateRoot() + " got " + root);
+            } finally {
+                if (tokenRegistry != null) tokenRegistry.endSimulation();
+            }
+        } finally {
+            lock.writeLock().unlock();
+        }
+    }
+
+    private void applyBlockInternal(Block block, Block latest) throws Exception {
+        validateBlock(block);
+
+        if (!block.getPrevHash().equals(latest.getHash()))
+            throw new Exception("Hash mismatch: block " + block.getIndex() + " references " + block.getPrevHash() + " but tip is " + latest.getHash());
+        if (block.getTimestamp() > System.currentTimeMillis() + Config.MAX_TIMESTAMP_DRIFT)
+            throw new Exception("Block timestamp too far in future");
+        if (block.getTimestamp() <= latest.getTimestamp())
+            throw new Exception("Block timestamp older than previous block");
+        if (!calculateTxRoot(block.getTransactions()).equals(block.getTxRoot()))
+            throw new Exception("Invalid tx root");
+
+        if (!consensus.isValidator(block.getValidatorId()))
+            throw new Exception("Unknown validator");
+
+        Validator validator = consensus.getValidators().stream()
+                .filter(v -> v.getId().equals(block.getValidatorId()))
+                .findFirst().orElseThrow(() -> new Exception("Validator not found"));
+
+        if (!consensus.verifyBlock(block, validator))
+            throw new Exception("Invalid validator signature");
+
+        java.util.List<Transaction> sortedTxs = checkedSortedTransactions(block);
 
         // [S1-01] Rollback guard. Everything below mutates the LIVE state/utxo, but the
         // state-root check happens only after all transactions are applied. Without a
