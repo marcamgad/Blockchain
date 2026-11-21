@@ -105,6 +105,14 @@ public final class Config {
     public static final long CONTRACT_CALL_RULES_ACTIVATION_HEIGHT = 0L;
 
     /**
+     * [HC-149, HC-150] From this height the bytecode VM refuses negative CALL gas and value,
+     * computes gas in long, checks memory ranges without overflow and bounds CALL nesting at
+     * Interpreter.MAX_CALL_DEPTH. Below it the legacy (exploitable) rules apply, so an old chain
+     * replays unchanged. 0 = every new network.
+     */
+    public static final long VM_SAFETY_ACTIVATION_HEIGHT = 0L;
+
+    /**
      * [O-6] Protocol constant (not an environment flag: a per-node setting would change validity).
      * PRIVATE_TRANSFER moves no value, so it is rejected. Consensus rule: a chain that already
      * contains PRIVATE_TRANSFER transactions cannot be replayed by nodes with this rule.

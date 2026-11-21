@@ -22,6 +22,32 @@ public class Interpreter {
     /** [HC-057] maximum operand-stack depth */
     public static final int MAX_STACK = 1024;
 
+    /**
+     * [HC-150] Maximum CALL nesting. Every nested CALL runs a child interpreter on the JVM stack,
+     * so without a bound a chain of contracts calling each other ends in a StackOverflowError,
+     * which no Exception handler around execution catches.
+     */
+    public static final int MAX_CALL_DEPTH = 64;
+
+    /**
+     * [HC-150] Checks {@code [offset, offset + len)} lies inside memory without overflowing:
+     * offset + len used to wrap negative in long arithmetic and pass the check, and then
+     * {@code new byte[(int) len]} asked for up to 2 GiB (OutOfMemoryError).
+     */
+    private void checkRange(long offset, long len) throws Exception {
+        if (!safetyRules()) {   // legacy rule (pre-activation replay)
+            if (offset < 0 || offset + len > memory.length) throw new Exception("Memory access out of bounds");
+            return;
+        }
+        if (offset < 0 || len < 0 || len > memory.length || offset > memory.length - len)
+            throw new Exception("Memory access out of bounds");
+    }
+
+    /** [HC-149, HC-150] whether the VM safety rules apply at this block height. */
+    private boolean safetyRules() {
+        return context == null || context.blockHeight >= Config.VM_SAFETY_ACTIVATION_HEIGHT;
+    }
+
     public Interpreter(byte[] bytecode, long gasLimit, BlockchainContext context) {
         this.bytecode = bytecode;
         this.stack = new Stack<>();
@@ -61,7 +87,7 @@ public class Interpreter {
                 case RETURN:
                     long retOffset = stack.pop();
                     long retLen = stack.pop();
-                    if (retOffset < 0 || retOffset + retLen > memory.length) throw new Exception("Memory access out of bounds");
+                    checkRange(retOffset, retLen);   // [HC-150]
                     this.returnData = new byte[(int)retLen];
                     System.arraycopy(memory, (int)retOffset, this.returnData, 0, (int)retLen);
                     return;
@@ -69,7 +95,7 @@ public class Interpreter {
                 case REVERT:
                     long rOff = stack.pop();
                     long rLen = stack.pop();
-                    if (rOff < 0 || rOff + rLen > memory.length) throw new Exception("Memory access out of bounds");
+                    checkRange(rOff, rLen);   // [HC-150]
                     byte[] rData = new byte[(int) rLen];
                     System.arraycopy(memory, (int) rOff, rData, 0, (int) rLen);
                     throw new RevertException(rData);
@@ -99,6 +125,14 @@ public class Interpreter {
                     long inLen = stack.pop();
                     long outOffset = stack.pop();
                     long outLen = stack.pop();
+                    // [HC-149] callGas comes from the stack: a negative value used to INCREASE the
+                    // caller's gas (deductGas of a negative amount), so execution need not terminate
+                    if (safetyRules()) {
+                        if (callGas < 0) throw new Exception("Negative CALL gas: " + callGas);
+                        if (callValue < 0) throw new Exception("Negative CALL value: " + callValue);
+                        checkRange(inOffset, inLen);     // [HC-150]
+                        checkRange(outOffset, outLen);
+                    }
 
                     // Resolve target address from registry
                     // [HC-057] the registry already maps EVERY account (Blockchain fills it before
@@ -135,17 +169,28 @@ public class Interpreter {
                         log.warn("[VM] Reentrancy blocked: contract {} attempted to call itself", targetAddr);
                         break;
                     }
+                    if (safetyRules() && context.callStack.size() >= MAX_CALL_DEPTH) {
+                        stack.push(0L);   // [HC-150] too deep: the call fails, the caller continues
+                        break;
+                    }
                     context.callStack.add(targetAddr);
 
                     // Prepare input data
-                    byte[] callInput = new byte[(int)Math.min(inLen, memory.length - inOffset)];
-                    if (inLen > 0 && inOffset + inLen <= memory.length) {
-                        System.arraycopy(memory, (int)inOffset, callInput, 0, (int)inLen);
+                    byte[] callInput;
+                    if (safetyRules()) {
+                        callInput = new byte[(int) inLen];   // bounds checked above
+                        System.arraycopy(memory, (int) inOffset, callInput, 0, (int) inLen);
+                    } else {
+                        callInput = new byte[(int)Math.min(inLen, memory.length - inOffset)];
+                        if (inLen > 0 && inOffset + inLen <= memory.length) {
+                            System.arraycopy(memory, (int)inOffset, callInput, 0, (int)inLen);
+                        }
                     }
 
                     // Deduct gas
                     long childGasLimit = Math.min(callGas, gasRemaining);
-                    deductGas((int)childGasLimit);
+                    if (safetyRules()) deductGas(childGasLimit);   // [HC-149] long: the int cast wrapped for callGas >= 2^31
+                    else legacyDeductGas((int) childGasLimit);
 
                     try {
                         // Transfer value
@@ -185,7 +230,8 @@ public class Interpreter {
                         // Copy return data
                         byte[] returnData = childInterp.getReturnData();
                         if (returnData != null && outLen > 0) {
-                            int copyLen = (int)Math.min(outLen, Math.min(returnData.length, memory.length - outOffset));
+                            int copyLen = safetyRules() ? (int) Math.min(outLen, returnData.length)   // bounds checked above
+                                    : (int) Math.min(outLen, Math.min(returnData.length, memory.length - outOffset));
                             System.arraycopy(returnData, 0, memory, (int)outOffset, copyLen);
                         }
 
@@ -202,7 +248,7 @@ public class Interpreter {
                     long topic = stack.pop();
                     long dataLen = stack.pop();
                     long dataOffset = stack.pop();
-                    if (dataOffset < 0 || dataOffset + dataLen > memory.length) throw new Exception("Memory access out of bounds");
+                    checkRange(dataOffset, dataLen);   // [HC-150]
                     byte[] eventData = new byte[(int)dataLen];
                     System.arraycopy(memory, (int)dataOffset, eventData, 0, (int)dataLen);
                     context.events.add(new ContractEvent(context.contractAddress, topic, eventData, context.timestamp));
@@ -409,10 +455,21 @@ public class Interpreter {
         return caps.contains(new Capability(type, deviceId));
     }
 
-    private void deductGas(int amount) throws Exception {
+    /** Pre-activation gas rule, kept only so an old chain replays unchanged. */
+    private void legacyDeductGas(int amount) throws Exception {
         gasRemaining -= amount;
         if (gasRemaining < 0)
             throw new Exception("Out of gas");
+    }
+
+    private void deductGas(long amount) throws Exception {
+        // [HC-149] a negative amount would add gas
+        if (amount < 0) throw new Exception("Negative gas amount: " + amount);
+        if (amount > gasRemaining) {
+            gasRemaining = 0;
+            throw new Exception("Out of gas");
+        }
+        gasRemaining -= amount;
     }
 
     private long readLong() throws Exception {

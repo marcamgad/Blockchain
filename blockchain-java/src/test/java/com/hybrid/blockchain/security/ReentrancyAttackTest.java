@@ -86,21 +86,26 @@ public class ReentrancyAttackTest {
         blockchain.getAccountState().ensure(addrB);
         blockchain.getAccountState().setCode(addrB, codeB);
 
-        // Contract A: Calls B
+        // Contract A: Calls B, then stores the CALL result (1 = success) in slot 7.
+        // CALL pops gas, to, value, inOffset, inLen, outOffset, outLen, so they are pushed in
+        // reverse. [HC-150] The old version pushed them in call order: CALL popped to = 0, never
+        // reached B, and passed only because outOffset (B's address key) was never bounds-checked.
         byte[] codeA = {
-            OpCode.PUSH.getByte(), 0,0,0,0,0,0,0,100, // Gas
-            OpCode.PUSH.getByte(), 0,0,0,0,0,0,0,0,   // AddrB placeholder
-            OpCode.PUSH.getByte(), 0,0,0,0,0,0,0,0,   // Value
-            OpCode.PUSH.getByte(), 0,0,0,0,0,0,0,0,   // InOff
-            OpCode.PUSH.getByte(), 0,0,0,0,0,0,0,0,   // InLen
-            OpCode.PUSH.getByte(), 0,0,0,0,0,0,0,0,   // OutOff
+            OpCode.PUSH.getByte(), 0,0,0,0,0,0,0,7,   // SSTORE key
             OpCode.PUSH.getByte(), 0,0,0,0,0,0,0,0,   // OutLen
+            OpCode.PUSH.getByte(), 0,0,0,0,0,0,0,0,   // OutOff
+            OpCode.PUSH.getByte(), 0,0,0,0,0,0,0,0,   // InLen
+            OpCode.PUSH.getByte(), 0,0,0,0,0,0,0,0,   // InOff
+            OpCode.PUSH.getByte(), 0,0,0,0,0,0,0,0,   // Value
+            OpCode.PUSH.getByte(), 0,0,0,0,0,0,0,0,   // AddrB placeholder
+            OpCode.PUSH.getByte(), 0,0,0,0,0,0,0,100, // Gas
             OpCode.CALL.getByte(),
+            OpCode.SSTORE.getByte(),
             OpCode.STOP.getByte()
         };
-        
-        byte[] hB = Crypto.hash(addrB.getBytes());
-        java.nio.ByteBuffer.wrap(codeA, 10, 8).putLong(java.nio.ByteBuffer.wrap(hB, 0, 8).getLong());
+
+        byte[] hB = Crypto.hash(addrB.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        java.nio.ByteBuffer.wrap(codeA, 55, 8).putLong(java.nio.ByteBuffer.wrap(hB, 0, 8).getLong());
         
         String addrA = "0xContractA";
         blockchain.getAccountState().ensure(addrA);
@@ -119,5 +124,7 @@ public class ReentrancyAttackTest {
 
         TransactionReceipt receipt = blockchain.getStorage().loadReceipt(tx.getId());
         assertThat(receipt.getStatus()).isEqualTo(TransactionReceipt.STATUS_SUCCESS);
+        assertThat(blockchain.getAccountState().getAccountStorage(addrA).getOrDefault(7L, 0L))
+                .as("the CALL to B succeeded").isEqualTo(1L);
     }
 }

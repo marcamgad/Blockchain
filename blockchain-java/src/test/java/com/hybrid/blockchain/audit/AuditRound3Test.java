@@ -1,6 +1,8 @@
 package com.hybrid.blockchain.audit;
 
+import com.hybrid.blockchain.AccountState;
 import com.hybrid.blockchain.Block;
+import com.hybrid.blockchain.Interpreter;
 import com.hybrid.blockchain.Crypto;
 import com.hybrid.blockchain.OpCode;
 import com.hybrid.blockchain.TestKeyPair;
@@ -106,5 +108,65 @@ class AuditRound3Test {
             assertThat(f.chain.getState().getBalance(contract)).isEqualTo(7);
             assertThat(f.chain.getState().getBalance(user.getAddress())).isEqualTo(userBefore - 7 - fee);
         }
+    }
+
+    /** [HC-149] A CALL can never give the caller more gas than its limit. */
+    @Test
+    void hc149_negativeCallGasIsRejected() throws Exception {
+        AccountState st = new AccountState();
+        String a = "hb" + "aa".repeat(20), b = "hb" + "bb".repeat(20);
+        st.ensure(a);
+        st.ensure(b);
+        st.setCode(b, new byte[]{OpCode.STOP.getByte()});
+        Interpreter.BlockchainContext ctx = new Interpreter.BlockchainContext(1L, 1, "hbcaller", a, 0, st, null, "h");
+        ctx.addressRegistry.put(key(b), b);
+        Interpreter vm = new Interpreter(code(0L, 0L, 0L, 0L, 0L, key(b), -2_000_000_000L, OpCode.CALL, OpCode.STOP), 10_000, ctx);
+        Throwable t = catchThrowable(vm::execute);
+        assertThat(t).isInstanceOf(Exception.class);
+        assertThat(vm.getGasRemaining()).isLessThanOrEqualTo(10_000L);
+    }
+
+    /** [HC-150] Overflowing memory bounds fail as an ordinary exception, never as an Error. */
+    @Test
+    void hc150_overflowingBoundsFailAsAnException() {
+        AccountState st = new AccountState();
+        Interpreter.BlockchainContext ctx = new Interpreter.BlockchainContext(1L, 1, "hbcaller", "hbself", 0, st, null, "h");
+        // RETURN pops offset (top) then length: offset + length wraps negative
+        for (OpCode op : new OpCode[]{OpCode.RETURN, OpCode.REVERT}) {
+            Interpreter vm = new Interpreter(code(0x7FFFFFFF7FFFFFFFL, 0x80000081L, op), 10_000, ctx);
+            Throwable t = catchThrowable(vm::execute);
+            assertThat(t).as(op.name()).isInstanceOf(Exception.class).hasMessageContaining("out of bounds");
+        }
+        // LOG pops topic, length, offset
+        Interpreter log = new Interpreter(code(0x7FFFFFFF7FFFFFFFL, 0x80000081L, 1L, OpCode.LOG), 10_000, ctx);
+        assertThat(catchThrowable(log::execute)).isInstanceOf(Exception.class).hasMessageContaining("out of bounds");
+        // negative length
+        Interpreter neg = new Interpreter(code(-5L, 0L, OpCode.RETURN), 10_000, ctx);
+        assertThat(catchThrowable(neg::execute)).isInstanceOf(Exception.class);
+    }
+
+    /** [HC-150] Nested CALLs are bounded in depth: a long chain of contracts cannot overflow the JVM stack. */
+    @Test
+    void hc150_callDepthIsBounded() throws Exception {
+        AccountState st = new AccountState();
+        Interpreter.BlockchainContext ctx = new Interpreter.BlockchainContext(1L, 1, "hbcaller", "hbroot", 0, st, null, "h");
+        int n = Interpreter.MAX_CALL_DEPTH + 10;
+        String[] addr = new String[n];
+        for (int i = 0; i < n; i++) {
+            addr[i] = "hb" + String.format("%040x", i + 1);
+            st.ensure(addr[i]);
+            ctx.addressRegistry.put(key(addr[i]), addr[i]);
+        }
+        // contract i calls contract i+1 with all its gas and stores the call's result in slot 1
+        for (int i = 0; i < n; i++) {
+            byte[] c = i + 1 < n
+                    ? code(1L, 0L, 0L, 0L, 0L, 0L, key(addr[i + 1]), 50_000_000L, OpCode.CALL, OpCode.SSTORE, OpCode.STOP)
+                    : code(1L, 1L, OpCode.SSTORE, OpCode.STOP);
+            st.setCode(addr[i], c);
+        }
+        Interpreter vm = new Interpreter(code(0L, 0L, 0L, 0L, 0L, key(addr[0]), 50_000_000L, OpCode.CALL, OpCode.STOP), 100_000_000L, ctx);
+        Throwable t = catchThrowable(vm::execute);
+        assertThat(t).as("no Error escapes").isNull();
+        assertThat(st.getAccountStorage(addr[n - 1]).getOrDefault(1L, 0L)).as("the deepest contract never ran").isZero();
     }
 }

@@ -1216,7 +1216,9 @@ public class Blockchain {
             storage.putMeta("difficulty", difficulty);
         }
         storage.commitBatch();   // [HC-089] the block and everything it changed, atomically
-        } catch (Exception e) {
+        } catch (Exception | Error e) {
+            // [HC-150] Error too: an Error thrown mid-block (stack or heap exhaustion) used to skip
+            // this rollback and leave the live state half-applied
             storage.abortBatch();   // [HC-089] nothing of this block reaches the disk
             // [S1-01] Atomic-swap rollback: restore the pre-block snapshot so a rejected
             // block leaves no partial mutations behind, then propagate the rejection.
@@ -1424,7 +1426,9 @@ public class Blockchain {
                     }
                     txsToInclude.add(tx);
                     blockBytesUsed += txSize;
-                } catch (Exception e) {
+                } catch (Exception | StackOverflowError e) {
+                    // [HC-150] a candidate whose execution overflows the stack is dropped like any
+                    // other failing candidate instead of ending the whole proposal
                     log.debug("[Blockchain] Candidate tx {} validation failed: {}", tx.getId(), e.getMessage());
                     if (!executing) continue;   // e.g. a future nonce: it may become valid, keep it pending
                     // a tx that passed validation but cannot be executed would hold its sender's next
