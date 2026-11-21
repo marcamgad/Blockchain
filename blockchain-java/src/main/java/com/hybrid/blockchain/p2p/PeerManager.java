@@ -74,7 +74,24 @@ public class PeerManager {
     }
 
     private final Map<String, PeerInfo> peers = new ConcurrentHashMap<>();
-    private final Set<String> bannedIps = ConcurrentHashMap.newKeySet();
+    /**
+     * [HC-153] IP -> ban expiry. Bans used to be permanent, so a node that banned an honest peer
+     * (for example while it was itself lagging) never talked to it again.
+     */
+    private final Map<String, Long> bannedIps = new ConcurrentHashMap<>();
+    /** [HC-153] How long an IP ban lasts. */
+    public static final long BAN_DURATION_MS = 10 * 60 * 1000L;
+    /** [HC-153] Peers that are never banned or removed for their score (the configured validators). */
+    private volatile java.util.function.Predicate<String> protectedPeers = id -> false;
+    private volatile java.util.function.LongSupplier clock = System::currentTimeMillis;
+
+    /** [HC-153] Peers matching {@code p} (the validator set) keep a score of at least 10 and are never banned. */
+    public void setProtectedPeers(java.util.function.Predicate<String> p) {
+        this.protectedPeers = p == null ? id -> false : p;
+    }
+
+    /** Test hook: the clock used for ban expiry. */
+    void setClock(java.util.function.LongSupplier c) { this.clock = c; }
     private static final int MAX_PEERS = 50;
     /**
      * [HC-001] Minimum connected peers before gossip is sent. The old default of 4 exceeded the
@@ -89,7 +106,7 @@ public class PeerManager {
     private final Map<String, Long> slashedNodes = new ConcurrentHashMap<>(); // ID -> slashedUntil
 
     public void addPeer(String id, String address, int port) {
-        if (bannedIps.contains(address)) return;
+        if (isBanned(address)) return;
         
         Long slashedUntil = slashedNodes.get(id);
         if (slashedUntil != null) {
@@ -144,26 +161,38 @@ public class PeerManager {
     public void updatePeerScore(String id, double delta) {
         PeerInfo info = peers.get(id);
         if (info != null) {
+            if (protectedPeers.test(id)) {
+                // [HC-153] a validator loses priority, never its connection: banning one cost the
+                // banning node its sync source and its votes, and with it the quorum
+                info.updateScore(Math.max(delta, 10.0 - info.getScore()));
+                return;
+            }
             info.updateScore(delta);
             if (info.isSlashed()) {
                 slashedNodes.put(id, info.getSlashedUntil());
                 log.warn("[PeerManager] Node {} slashed and removed", id);
                 removePeer(id);
             } else if (info.getScore() < 10) {
-                log.warn("[PeerManager] Peer {} banned due to low score", id);
-                bannedIps.add(info.getAddress());
+                log.warn("[PeerManager] Peer {} banned for {} min due to low score", id, BAN_DURATION_MS / 60_000);
+                bannedIps.put(info.getAddress(), clock.getAsLong() + BAN_DURATION_MS);
                 removePeer(id);
             }
         }
     }
 
     public void banIp(String ip) {
-        bannedIps.add(ip);
+        bannedIps.put(ip, clock.getAsLong() + BAN_DURATION_MS);
         peers.values().removeIf(p -> p.getAddress().equals(ip));
     }
 
     public boolean isBanned(String ip) {
-        return bannedIps.contains(ip);
+        Long until = bannedIps.get(ip);
+        if (until == null) return false;
+        if (until <= clock.getAsLong()) {   // [HC-153] expired
+            bannedIps.remove(ip, until);
+            return false;
+        }
+        return true;
     }
 
     /**

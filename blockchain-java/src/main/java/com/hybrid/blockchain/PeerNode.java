@@ -211,6 +211,8 @@ public class PeerNode implements PBFTConsensus.PBFTMessenger {
         this.consensus = consensus;
 
         this.peerManager = new PeerManager();
+        // [HC-153] the configured validators are never banned for their score
+        this.peerManager.setProtectedPeers(id -> this.consensus != null && this.consensus.isValidator(id));
         this.gossipEngine = new GossipEngine(peerManager, 3); // Fan-out = 3
 
         initializeGossipHandlers();
@@ -263,6 +265,8 @@ public class PeerNode implements PBFTConsensus.PBFTMessenger {
         this.consensus = consensus;
 
         this.peerManager = new PeerManager();
+        // [HC-153] the configured validators are never banned for their score
+        this.peerManager.setProtectedPeers(id -> this.consensus != null && this.consensus.isValidator(id));
         this.gossipEngine = new GossipEngine(peerManager, 3); // Fan-out = 3
 
         initializeGossipHandlers();
@@ -286,25 +290,32 @@ public class PeerNode implements PBFTConsensus.PBFTMessenger {
         });
 
         gossipEngine.registerHandler(P2PMessage.Type.TRANSACTION, msg -> {
+            Transaction tx;
             try {
-                Transaction tx = blockchain.deserializeTransaction(msg.getPayload());
+                tx = blockchain.deserializeTransaction(msg.getPayload());
+            } catch (Exception e) {
+                log.warn("[P2P] Undecodable gossiped transaction from {}: {}", msg.getSenderId(), e.getMessage());
+                peerManager.updatePeerScore(msg.getSenderId(), -1.0);   // malformed: provable
+                return;
+            }
+            try {
                 blockchain.addTransaction(tx);
                 log.debug("[P2P] Indexed transaction via gossip: {}", tx.getId());
             } catch (Exception e) {
-                log.warn("[P2P] Failed to process gossiped transaction: {}", e.getMessage());
-                peerManager.updatePeerScore(msg.getSenderId(), -1.0);
+                // [HC-153] no penalty: admission depends on this node's own state (a nonce it has
+                // not seen yet, a full mempool, a lagging chain), not only on the transaction
+                log.debug("[P2P] Gossiped transaction {} not admitted: {}", tx.getId(), e.getMessage());
             }
         });
 
         gossipEngine.registerHandler(P2PMessage.Type.BLOCK, msg -> {
             try {
                 onProposal(blockchain.deserializeBlock(msg.getPayload()));
-            } catch (BlockValidationException e) {
-                log.warn("[P2P] Block validation failed from peer {}: {}", msg.getSenderId(), e.getMessage());
-                peerManager.updatePeerScore(msg.getSenderId(), -10.0); // Harsh penalty for invalid blocks
             } catch (Exception e) {
-                log.error("[P2P] Error processing block from {}: {}", msg.getSenderId(), e.getMessage());
-                peerManager.updatePeerScore(msg.getSenderId(), -1.0);
+                double penalty = blockPenalty(e);   // [HC-153] provable misbehaviour only
+                log.warn("[P2P] Block from {} not accepted ({}): {}", msg.getSenderId(),
+                        penalty < 0 ? "penalised" : "no penalty", e.getMessage());
+                if (penalty < 0) peerManager.updatePeerScore(msg.getSenderId(), penalty);
             }
         });
 
@@ -905,6 +916,22 @@ public class PeerNode implements PBFTConsensus.PBFTMessenger {
         } catch (Exception e) {
             log.error("[P2P] Error processing consensus message: {}", e.getMessage());
         }
+    }
+
+    /**
+     * [HC-153] The score penalty for a rejected BLOCK: only for what the signer provably got wrong,
+     * whatever this node's state (a bad signature, hash or tx root, an unknown proposer). A block
+     * for a height this node does not have, on another branch, ahead of its clock or over the size
+     * limit costs nothing: those rejections came from the receiver's own state, and penalising them
+     * made a lagging node ban every honest leader in turn.
+     */
+    public static double blockPenalty(Exception e) {
+        if (!(e instanceof BlockValidationException) || e.getMessage() == null) return 0;
+        String m = e.getMessage();
+        if (m.startsWith("Invalid proposer signature") || m.startsWith("Block hash mismatch")
+                || m.startsWith("Invalid tx root") || m.startsWith("Unknown validator")
+                || m.startsWith("Block has no") || m.startsWith("Block is null")) return -10.0;
+        return 0;
     }
 
     /** A BLOCK message: a proposal to vote on (validators), or a block to apply (others). */

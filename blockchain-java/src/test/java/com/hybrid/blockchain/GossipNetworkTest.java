@@ -193,8 +193,9 @@ public class GossipNetworkTest {
     @Test
     public void testPeerScoringAndBan() throws Exception {
         PeerNode target = nodes.get(0);
-        PeerNode malicious = nodes.get(1);
-        String malId = malicious.getLocalAddress();
+        // a misbehaving peer that is not a validator (a gateway, an observer, a stranger)
+        String malId = "hb-not-a-validator";
+        target.getPeerManager().addPeer(malId, "10.9.9.9", 6001);
 
         // Simulate malcontent relaying invalid signatures
         for (int i = 0; i < 60; i++) {
@@ -203,6 +204,15 @@ public class GossipNetworkTest {
 
         // Verify that the peer is removed once score drops below threshold
         assertNull(target.getPeerManager().getPeer(malId), "Malicious peer should have been removed");
+        assertTrue(target.getPeerManager().isBanned("10.9.9.9"), "and its address banned");
+
+        // [HC-153] a configured validator is never banned for its score (misbehaving validators are
+        // jailed by consensus evidence); banning one cost the node its sync source and its quorum
+        String validatorId = nodes.get(1).getLocalAddress();
+        for (int i = 0; i < 60; i++) {
+            target.getPeerManager().updatePeerScore(validatorId, -1.0);
+        }
+        assertNotNull(target.getPeerManager().getPeer(validatorId), "a validator stays connected");
         System.out.println("Peer scoring successful: malicious node banned.");
     }
 }
