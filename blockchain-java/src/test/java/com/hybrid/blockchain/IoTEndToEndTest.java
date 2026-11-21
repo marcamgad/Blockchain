@@ -63,11 +63,18 @@ public class IoTEndToEndTest {
 
         node1.getState().credit(aliceAddr, 1000);
         node2.getState().credit(aliceAddr, 1000);
-        
+
+        // [HC-142] the actuator program is the contract's deployed code. Before, the test sent it as
+        // transaction data to an address without code, which is the attack HC-142 closes.
+        node1.getState().ensure(contractAddr);
+        node1.getState().setCode(contractAddr, code.array());
+        node2.getState().ensure(contractAddr);
+        node2.getState().setCode(contractAddr, code.array());
+
         Transaction tx = new Transaction.Builder()
                 .type(Transaction.Type.CONTRACT)
                 .to(contractAddr)
-                .data(code.array())
+                .data(new byte[0])
                 .fee(10)
                 .nonce(1)
                 .sign(alicePriv, alicePub);

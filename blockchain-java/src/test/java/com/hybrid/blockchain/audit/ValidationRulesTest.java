@@ -28,6 +28,10 @@ class ValidationRulesTest {
         f = new LedgerPoCFixture();
         f.fund(alice.getAddress());
         fee = Math.max(1, f.chain.getCurrentBaseFee());
+        // [HC-142] a CONTRACT call must target deployed code: give "hbcontract" code so the
+        // contract cases below still reach the nonce and balance rules they test
+        f.chain.getState().ensure("hbcontract");
+        f.chain.getState().setCode("hbcontract", new byte[]{com.hybrid.blockchain.OpCode.STOP.getByte()});
     }
 
     @AfterEach

@@ -483,6 +483,13 @@ public class Blockchain {
                         }
                     }
 
+                    // [HC-142] a call must target deployed code; the data is never code at an ordinary account
+                    if (tx.getTo() != null && getHeight() + 1 >= Config.CONTRACT_CALL_RULES_ACTIVATION_HEIGHT) {
+                        AccountState.Account target = state.getAccount(tx.getTo());
+                        if (target == null || target.getCode() == null || target.getCode().length == 0)
+                            throw new Exception("[HC-142] CONTRACT call to an address without code: " + tx.getTo());
+                    }
+
                     if (tx.getFrom() != null) {
                     long contractBalance = state.getBalance(tx.getFrom());
                     if (!skipNonce) {
@@ -1517,10 +1524,20 @@ public class Blockchain {
                     return new ExecutionResult(0, contractAddr, null, transactionEvents);
                 } else {
                     AccountState.Account account = targetState.getAccount(contractAddr);
-                    if (account != null && account.getCode() != null) {
+                    boolean callRules = blockIndex >= Config.CONTRACT_CALL_RULES_ACTIVATION_HEIGHT;
+                    if (account != null && account.getCode() != null && account.getCode().length > 0) {
                         code = account.getCode();
+                    } else if (callRules) {
+                        // [HC-142] never execute transaction data as the code of an ordinary account
+                        throw new ChargedFailureException("CONTRACT call to an address without code: " + contractAddr,
+                                new IllegalStateException("no code at " + contractAddr));
                     }
                     AccountState contractSimState = targetState.cloneState();
+                    if (callRules && tx.getAmount() > 0) {
+                        // [HC-142] the value moves with the call; a revert discards contractSimState
+                        contractSimState.debit(tx.getFrom(), tx.getAmount());
+                        contractSimState.credit(contractAddr, tx.getAmount());
+                    }
                     Interpreter.BlockchainContext ctx = new Interpreter.BlockchainContext(
                             timestamp,
                             (int) blockIndex,

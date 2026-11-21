@@ -97,6 +97,14 @@ public final class Config {
     public static final long SENDERLESS_MINT_ONLY_ACTIVATION_HEIGHT = 0L;
 
     /**
+     * [HC-142] From this height a CONTRACT call must target an address that holds code (the
+     * transaction data is never run as code at an ordinary account, which let anyone spend that
+     * account's balance), and the call's amount moves from the sender to the contract with the
+     * execution (undone on revert). 0 = every new network.
+     */
+    public static final long CONTRACT_CALL_RULES_ACTIVATION_HEIGHT = 0L;
+
+    /**
      * [O-6] Protocol constant (not an environment flag: a per-node setting would change validity).
      * PRIVATE_TRANSFER moves no value, so it is rejected. Consensus rule: a chain that already
      * contains PRIVATE_TRANSFER transactions cannot be replayed by nodes with this rule.
