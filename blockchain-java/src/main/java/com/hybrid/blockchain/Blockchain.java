@@ -1454,7 +1454,10 @@ public class Blockchain {
             }
 
             // Enforce block size limit (2 MB)
-            int blockBytesUsed = 0;
+            // [HC-143] measured exactly as validateBlock measures it (JSON bytes of every transaction,
+            // the reward MINT included). The leader used to count canonical bytes, about 25 % fewer,
+            // so a full honest block was rejected as oversized by every validator.
+            int blockBytesUsed = simRewardTx != null ? serializeTransaction(simRewardTx).length : 0;
             validationTimestamp = timestamp;   // [HC-013] validate candidates at the block's time
             List<String> failedInExecution = new ArrayList<>();   // [HC-118]
             for (Transaction tx : candidateTxs) {
@@ -1470,8 +1473,7 @@ public class Blockchain {
                     if (tx.getFrom() != null && tx.getType() != Transaction.Type.UTXO
                             && tx.getNonce() != clonedState.getNonce(tx.getFrom()) + 1)
                         throw new Exception("nonce " + tx.getNonce() + " is not next for " + tx.getFrom());
-                    byte[] serializedTx = tx.serializeCanonical();
-                    int txSize = serializedTx.length;
+                    int txSize = serializeTransaction(tx).length;   // [HC-143] validateBlock's measure
 
                     if (blockBytesUsed + txSize > Config.MAX_BLOCK_SIZE) {
                         log.warn("[Blockchain] Block full at {}/{} bytes. Stopping tx inclusion.", blockBytesUsed, Config.MAX_BLOCK_SIZE);

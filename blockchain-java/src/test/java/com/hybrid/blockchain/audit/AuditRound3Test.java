@@ -248,4 +248,29 @@ class AuditRound3Test {
         assertThat(com.hybrid.blockchain.lifecycle.SensorReadings.parseMilli("9.3e15".getBytes(StandardCharsets.UTF_8))).isNull();   // > Long.MAX_VALUE milli
         assertThat(com.hybrid.blockchain.lifecycle.SensorReadings.parseMilli("9.2e15".getBytes(StandardCharsets.UTF_8))).isEqualTo(9_200_000_000_000_000_000L);
     }
+
+    /** [HC-143] The leader fills a block by the same size measure the validators check. */
+    @Test
+    void hc143_aFullHonestBlockPassesTheSizeCheck() throws Exception {
+        try (LedgerPoCFixture f = new LedgerPoCFixture()) {
+            TestKeyPair[] senders = {new TestKeyPair(14301), new TestKeyPair(14302)};
+            for (TestKeyPair s : senders) f.fund(s.getAddress());
+            long fee = Math.max(1, f.chain.getCurrentBaseFee());
+            byte[] data = new byte[60_000];
+            for (TestKeyPair s : senders) {
+                long nonce = f.chain.getNonce(s.getAddress());
+                for (int i = 0; i < 15; i++) {
+                    f.chain.addTransaction(new Transaction.Builder().type(Transaction.Type.ACCOUNT).from(s.getAddress())
+                            .to("hb" + "00".repeat(20)).amount(0).fee(fee).nonce(++nonce).data(data)
+                            .sign(s.getPrivateKey(), s.getPublicKey()));
+                }
+            }
+            Block b = f.chain.createBlock(LedgerPoCFixture.VALIDATORS[0].getAddress(), 2000);
+            b.setValidatorId(LedgerPoCFixture.VALIDATORS[0].getAddress());
+            b.sign(LedgerPoCFixture.VALIDATORS[0].getPrivateKey());
+            assertThat(b.getTransactions().size()).as("the block is full, not empty").isGreaterThan(10);
+            f.chain.validateBlock(b);   // must not throw "exceeds limit"
+            f.commitAndApply(b);
+        }
+    }
 }
