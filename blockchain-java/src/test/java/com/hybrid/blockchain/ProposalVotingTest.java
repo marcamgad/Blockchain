@@ -244,6 +244,86 @@ class ProposalVotingTest {
     }
 
     @Test
+    @DisplayName("[HC-133] the commit lock survives a restart: it is rebuilt from the durable signing record")
+    void commitLockSurvivesARestart() throws Exception {
+        TestKeyPair[] k = {new TestKeyPair(8741), new TestKeyPair(8742), new TestKeyPair(8743), new TestKeyPair(8744)};
+        Map<String, byte[]> set = new HashMap<>();
+        for (TestKeyPair t : k) set.put(t.getAddress(), t.getPublicKey());
+        PBFTConsensus probe = new PBFTConsensus(set, k[0].getAddress(), k[0].getPrivateKey());
+        String leader0Id = probe.getCurrentLeader();
+        TestKeyPair leader0 = null, local = null;
+        for (TestKeyPair t : k) {
+            if (t.getAddress().equals(leader0Id)) leader0 = t;
+            else if (local == null) local = t;
+        }
+        long nextView = 1;
+        while (probe.selectLeader(nextView).equals(local.getAddress())) nextView++;
+        String leader1Id = probe.selectLeader(nextView);
+        probe.shutdown();
+        TestKeyPair leader1 = null;
+        for (TestKeyPair t : k) if (t.getAddress().equals(leader1Id)) leader1 = t;
+
+        java.nio.file.Path record = java.nio.file.Files.createTempDirectory("hc133-").resolve("signing-record.json");
+        java.security.KeyPairGenerator g = java.security.KeyPairGenerator.getInstance("EC", "BC");
+        g.initialize(new java.security.spec.ECGenParameterSpec("secp256r1"));
+        try (ChainFixture fx = new ChainFixture()) {
+            long t0 = System.currentTimeMillis();
+            Block a;
+            // first life: A is prepared, this node COMMITs it, then the process stops before applying A
+            PBFTConsensus first = new PBFTConsensus(set, local.getAddress(), local.getPrivateKey());
+            first.useSigningRecord(record);
+            fx.getBlockchain().setConsensus(first);
+            fx.getBlockchain().init();
+            Captured out1 = new Captured();
+            first.setMessenger(out1);
+            PeerNode node1 = new PeerNode(9074, fx.getBlockchain(), first, local.getPrivateKey(), g.generateKeyPair(),
+                    new com.hybrid.blockchain.security.CertificateAuthority(Crypto.hash("test-network-ca".getBytes())));
+            try {
+                a = proposal(fx.getBlockchain(), leader0, t0);
+                int others = 0;
+                for (TestKeyPair t : k) {
+                    if (t == local || others == 2) continue;
+                    PBFTConsensus.PBFTMessage m = new PBFTConsensus.PBFTMessage(PBFTConsensus.Phase.PREPARE, 0, 1, a.getHash(), t.getAddress());
+                    m.sign(t.getPrivateKey());
+                    first.addPrepareVote(1, a.getHash(), t.getAddress(), m.signature);
+                    others++;
+                }
+                node1.onProposal(a);
+                assertThat(out1.commits).contains("1:" + a.getHash());
+            } finally {
+                node1.shutdown();
+                first.shutdown();
+            }
+
+            // second life: same record, empty memory
+            PBFTConsensus pbft = new PBFTConsensus(set, local.getAddress(), local.getPrivateKey());
+            pbft.useSigningRecord(record);
+            fx.getBlockchain().setConsensus(pbft);
+            Captured out = new Captured();
+            pbft.setMessenger(out);
+            PeerNode node = new PeerNode(9075, fx.getBlockchain(), pbft, local.getPrivateKey(), g.generateKeyPair(),
+                    new com.hybrid.blockchain.security.CertificateAuthority(Crypto.hash("test-network-ca".getBytes())));
+            try {
+                for (TestKeyPair t : k) {
+                    if (t == local) continue;
+                    PBFTConsensus.PBFTMessage vc = new PBFTConsensus.PBFTMessage(PBFTConsensus.Phase.VIEW_CHANGE, nextView, 0,
+                            "VIEW_CHANGE_PROOF", t.getAddress());
+                    vc.sign(t.getPrivateKey());
+                    pbft.addViewChangeVote(nextView, 0, t.getAddress(), vc.signature);
+                }
+                assertThat(pbft.getViewNumber()).isEqualTo(nextView);
+                Block b = proposal(fx.getBlockchain(), leader1, t0 + 5);
+                node.onProposal(b);
+                assertThat(out.prepares).as("no PREPARE for B after a restart: the COMMIT for A is in the signing record")
+                        .doesNotContain("1:" + b.getHash());
+            } finally {
+                node.shutdown();
+                pbft.shutdown();
+            }
+        }
+    }
+
+    @Test
     @DisplayName("PBFTConsensus refuses to record a conflicting vote under its own id")
     void ownConflictingVoteRefused() {
         TestKeyPair[] k = {new TestKeyPair(8711), new TestKeyPair(8712), new TestKeyPair(8713), new TestKeyPair(8714)};

@@ -785,6 +785,24 @@ public class PBFTConsensus implements Consensus {
         }
     }
 
+    /**
+     * [HC-133] The block this node signed a COMMIT for at {@code seq}, in any view, or null. The
+     * votes are in the durable signing record (HC-095), so the commit lock (HC-132) survives a
+     * restart: before, it lived only in PeerNode memory, and a validator restarted after voting
+     * COMMIT for A could PREPARE and COMMIT another block at the same height.
+     */
+    public String ownCommitHash(long seq) {
+        String suffix = ":" + seq;
+        for (Map.Entry<String, String> e : ownVotes.entrySet()) {
+            String key = e.getKey();
+            if (key.startsWith(Phase.COMMIT + ":") && key.endsWith(suffix)
+                    && key.substring(0, key.length() - suffix.length()).lastIndexOf(':') == Phase.COMMIT.name().length()) {
+                return e.getValue();
+            }
+        }
+        return null;
+    }
+
     /** [HC-087] True if this node has already voted in this (phase, view, seq). */
     public boolean hasOwnVote(Phase phase, long view, long seq) {
         return ownVotes.containsKey(voteKey(phase, view, seq));

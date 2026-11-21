@@ -977,14 +977,21 @@ public class PeerNode implements PBFTConsensus.PBFTMessenger {
         }
     }
 
-    /** [HC-132] The block this node sent COMMIT for at {@code seq}, or null. */
+    /**
+     * [HC-132] The block this node sent COMMIT for at {@code seq}, or null. [HC-133] Falls back to
+     * the durable signing record, so the lock survives a restart.
+     */
     String lockedHash(long seq) {
         String mark = sentCommits.get(seq);
-        return mark == null ? null : mark.substring(0, mark.lastIndexOf('@'));
+        if (mark != null) return mark.substring(0, mark.lastIndexOf('@'));
+        return consensus instanceof PBFTConsensus ? ((PBFTConsensus) consensus).ownCommitHash(seq) : null;
     }
 
     private void sendCommit(PBFTConsensus pbft, long seq, String hash, long view) {
         if (!pbft.isValidator(localAddress)) return;
+        // [HC-133] after a restart sentCommits is empty: the signed record still locks the height
+        String locked = lockedHash(seq);
+        if (locked != null && !locked.equals(hash) && !hash.equals(pbft.getJustifiedHash(seq))) return;
         final String mark = hash + "@" + view;
         final boolean[] send = {false};
         sentCommits.compute(seq, (k, prev) -> {
