@@ -109,6 +109,8 @@ public class AccountState {
                     code = HexUtils.decode((String) accMap.get("code"));
                 }
                 Account acc = new Account(tokenBalances, nonce, code);
+                if (accMap.get("reputation") instanceof Number)   // [HC-157] hashed into the account, so persisted too
+                    acc.setReputation(((Number) accMap.get("reputation")).doubleValue());
                 if (accMap.containsKey("commitment")) {
                     acc.setCommitment(HexUtils.decode((String) accMap.get("commitment")));
                 }
@@ -200,6 +202,7 @@ public class AccountState {
             accJson.put("balance", acc.getBalance());
 
             accJson.put("nonce", acc.getNonce());
+            accJson.put("reputation", acc.getReputation());   // [HC-157]
             if (acc.getCode() != null) {
                 accJson.put("code", HexUtils.bytesToHex(acc.getCode()));
             }
@@ -330,6 +333,7 @@ public class AccountState {
      * @throws Exception if the token balance is insufficient
      */
     public void debitToken(String addr, String tokenId, long amount) throws Exception {
+        if (amount < 0) throw new IllegalArgumentException("Invalid amount: cannot debit a negative amount");   // [HC-157]
         ensure(addr);
         Account acc = state.get(addr);
         long bal = acc.getTokenBalance(tokenId);
@@ -723,6 +727,7 @@ public class AccountState {
 
                 // Sync nonces
                 thisAccount.setNonce(otherAccount.getNonce());
+                thisAccount.setReputation(otherAccount.getReputation());   // [HC-157]
 
                 // Sync code if new
                 if (thisAccount.getCode() == null && otherAccount.getCode() != null) {
@@ -742,6 +747,7 @@ public class AccountState {
                 // New account: clone it into this state
                 Map<String, Long> balCopy = new HashMap<>(otherAccount.getTokenBalances());
                 Account newAccount = new Account(balCopy, otherAccount.getNonce(), otherAccount.getCode());
+                newAccount.setReputation(otherAccount.getReputation());   // [HC-157]
                 if (otherAccount.getStorage() != null) {
                     newAccount.getStorage().putAll(otherAccount.getStorage().getStorage());
                 }
@@ -923,6 +929,7 @@ public class AccountState {
 
         /** Debits a specific token (no balance check). */
         public synchronized void debitToken(String tokenId, long amount) {
+            if (amount < 0) throw new IllegalArgumentException("Invalid amount: cannot debit a negative amount");   // [HC-157]
             tokenBalances.merge(tokenId, -amount, (a, b) -> a + b);
         }
 

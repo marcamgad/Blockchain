@@ -502,6 +502,20 @@ class AuditRound3Test {
         }
     }
 
+    /** [HC-157] What is hashed is persisted: the root survives a serialisation round trip; no negative debit. */
+    @Test
+    void hc157_reputationRoundTripsAndNegativeDebitsFail() throws Exception {
+        AccountState s = new AccountState();
+        String a = "hb" + "57".repeat(20);
+        s.credit(a, 10);
+        s.setAccountReputation(a, 0.9);
+        assertThat(AccountState.fromMap(s.toJSON()).calculateStateRoot()).isEqualTo(s.calculateStateRoot());
+        assertThat(s.cloneState().calculateStateRoot()).isEqualTo(s.calculateStateRoot());
+        s.creditToken(a, "T", 5);
+        assertThat(catchThrowable(() -> s.debitToken(a, "T", -5))).isInstanceOf(IllegalArgumentException.class);
+        assertThat(s.getTokenBalance(a, "T")).isEqualTo(5);
+    }
+
     /** A commit certificate for {@code b} from validators 1..3 (a quorum of 4) in view 0, as sync receives it. */
     private static Block certify(Block b) {
         List<Block.CommitSignature> cert = new java.util.ArrayList<>();
