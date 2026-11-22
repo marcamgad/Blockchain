@@ -1,0 +1,16 @@
+# [HC-187] Advisories reviewed as not reachable from this code (a VEX-style "not affected" record).
+# Each entry expires: re-check it then, or when Spring Boot is upgraded (the fix is Spring 7 only).
+
+# spring-webmvc 6.2.19: SSE fragment rendering (CVE-2026-47890).
+# Not affected: src/main has no SseEmitter, no text/event-stream response, no fragment rendering.
+[[IgnoredVulns]]
+id = "GHSA-j9f9-w8pj-32f8"
+ignoreUntil = 2027-03-01
+reason = "Not reachable: no SseEmitter / text/event-stream / fragment rendering in src/main (audit HC-187)."
+
+# spring-webmvc 6.2.19: XsltView path limitation (CVE-2026-47884).
+# Not affected: no XsltView or XSLT view resolver is configured.
+[[IgnoredVulns]]
+id = "GHSA-pc63-qcmh-9cmg"
+ignoreUntil = 2027-03-01
+reason = "Not reachable: no XsltView or XSLT view resolver in src/main (audit HC-187)."
