@@ -214,21 +214,37 @@ public class Blockchain {
                         Map<String, Object> snap = storage.get("snapshot:" + latestCp.getBlockHeight(), Map.class);
                         AccountState candidateState;
                         UTXOSet candidateUtxo;
+                        // [HC-147] the chain counters (supply -> next reward, base fee -> fee floor)
+                        // come from the same source as the state; totalMinted used to stay 0 here
+                        Object cpMinted;
+                        Object cpBaseFee;
                         if (snap != null) {
-                            candidateState = AccountState.fromMap((Map<String, Object>) snap.get("state"));
+                            Map<String, Object> rawSnap = (Map<String, Object>) snap.get("state");
+                            candidateState = AccountState.fromMap(rawSnap);
                             candidateUtxo = UTXOSet.fromMap((Map<String, Object>) snap.get("utxo"));
+                            cpMinted = rawSnap == null ? null : rawSnap.get(SNAP_TOTAL_MINTED);
+                            cpBaseFee = rawSnap == null ? null : rawSnap.get(SNAP_BASE_FEE);
                         } else {
                             candidateState = storage.loadState();
                             candidateUtxo = UTXOSet.fromMap(storage.loadUTXO());
+                            cpMinted = storage.getMeta("totalMinted");
+                            cpBaseFee = storage.getMeta("baseFee");
                         }
                         if (candidateState == null) candidateState = new AccountState();
+                        boolean countersOk = cpMinted instanceof Number && cpBaseFee instanceof Number;
+                        if (!countersOk)
+                            log.warn("[INIT] Checkpoint {} has no chain counters (totalMinted/baseFee); not starting from it",
+                                    latestCp.getBlockHeight());
 
                         // [HC-070] the UTXO set is part of the checkpoint too; it used to be loaded unchecked
                         boolean utxoOk = candidateUtxo != null && latestCp.getUtxoRoot() != null
                                 && latestCp.getUtxoRoot().equals(Crypto.bytesToHex(candidateUtxo.canonicalHash()));
-                        if (utxoOk && candidateState.calculateStateRoot().equals(latestCp.getStateRoot())) {
+                        if (countersOk && utxoOk && candidateState.calculateStateRoot().equals(latestCp.getStateRoot())) {
                             state = candidateState;
                             utxo = candidateUtxo;
+                            totalMinted = ((Number) cpMinted).longValue();
+                            storage.putMeta("totalMinted", totalMinted);
+                            feeMarket.saveBaseFee(storage, ((Number) cpBaseFee).longValue());
                             chain.add(cpBlock);
                             log.info("[INIT] Fast sync successful at height {}", latestCp.getBlockHeight());
                             return;

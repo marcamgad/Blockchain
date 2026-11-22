@@ -389,4 +389,40 @@ class AuditRound3Test {
         }
     }
 
+    /**
+     * [HC-147] A node that starts from a quorum-signed checkpoint must restore the supply counter
+     * and the base fee of that height (they decide the next reward and the fee floor).
+     */
+    @Test
+    void hc147_checkpointStartRestoresTheChainCounters() throws Exception {
+        try (LedgerPoCFixture f = new LedgerPoCFixture()) {
+            String to = LedgerPoCFixture.VALIDATORS[0].getAddress();
+            for (int i = 0; i < 3; i++) f.commitAndApply(f.build(List.of(LedgerPoCFixture.mint(to, f.scheduledReward())), 0));
+            Block tip = f.chain.getLatestBlock();
+            long minted = f.chain.getTotalMinted();
+            long baseFee = f.chain.getCurrentBaseFee();
+            assertThat(minted).isPositive();
+
+            com.hybrid.blockchain.Checkpoint cp = new com.hybrid.blockchain.Checkpoint((int) tip.getIndex(), tip.getHash(),
+                    tip.getStateRoot(), Crypto.bytesToHex(f.chain.getUTXOSet().canonicalHash()), tip.getTimestamp(), null);
+            byte[] digest = Crypto.hexToBytes(cp.computeCheckpointHash());
+            for (int i = 0; i < 3; i++) {
+                TestKeyPair v = LedgerPoCFixture.VALIDATORS[i];
+                cp.getValidatorSignatures().put(v.getAddress(), Crypto.bytesToHex(Crypto.sign(digest, v.getPrivateKey())));
+            }
+            f.storage.saveCheckpoint(cp);
+            // a store that holds the checkpoint and its snapshot, but no tip and no chain counters
+            f.storage.del("chain:tip");
+            f.storage.del("meta:lastSnapshotHeight");
+            f.storage.del("meta:totalMinted");
+            f.storage.del("meta:baseFee");
+
+            com.hybrid.blockchain.Blockchain restarted = new com.hybrid.blockchain.Blockchain(f.storage,
+                    new com.hybrid.blockchain.Mempool(100), f.consensus);
+            restarted.init();
+            assertThat(restarted.getLatestBlock().getHash()).as("started from the checkpoint").isEqualTo(tip.getHash());
+            assertThat(restarted.getTotalMinted()).isEqualTo(minted);
+            assertThat(restarted.getCurrentBaseFee()).isEqualTo(baseFee);
+        }
+    }
 }
