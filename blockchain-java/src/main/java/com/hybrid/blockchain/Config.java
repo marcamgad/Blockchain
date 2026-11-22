@@ -128,6 +128,14 @@ public final class Config {
     public static final long TOKEN_STATE_ACTIVATION_HEIGHT = 0L;
 
     /**
+     * [HC-129] From this height PBFT votes (by their height), proposer block signatures and
+     * checkpoint signatures cover {@link #NETWORK_ID}: two networks sharing validator keys (test and
+     * production) no longer accept each other's signed votes, blocks or checkpoints. Transactions
+     * already carried and checked their networkId. 0 = every new network.
+     */
+    public static final long CHAIN_ID_SIG_ACTIVATION_HEIGHT = 0L;
+
+    /**
      * [O-6] Protocol constant (not an environment flag: a per-node setting would change validity).
      * PRIVATE_TRANSFER moves no value, so it is rejected. Consensus rule: a chain that already
      * contains PRIVATE_TRANSFER transactions cannot be replayed by nodes with this rule.

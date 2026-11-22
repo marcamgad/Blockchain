@@ -110,6 +110,19 @@ public class PBFTConsensus implements Consensus {
          * (view=12, seq=3) produced the same bytes, so one signed vote verified for both.
          */
         private byte[] serializeForSigning() {
+            return signingDigest(this, com.hybrid.blockchain.Config.NETWORK_ID);
+        }
+
+        /**
+         * [HC-129] The signed digest on network {@code networkId}. From
+         * {@link com.hybrid.blockchain.Config#CHAIN_ID_SIG_ACTIVATION_HEIGHT} the network id is part of
+         * it, so a vote signed on a test network does not count on production with the same keys.
+         */
+        public static byte[] signingDigest(PBFTMessage m, int networkId) {
+            return m.digestFor(networkId);
+        }
+
+        private byte[] digestFor(int networkId) {
             try {
                 java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
                 java.io.DataOutputStream out = new java.io.DataOutputStream(bos);
@@ -119,6 +132,8 @@ public class PBFTConsensus implements Consensus {
                 out.writeLong(sequenceNumber);
                 writeField(out, blockHash);
                 writeField(out, validatorId);
+                if (sequenceNumber >= com.hybrid.blockchain.Config.CHAIN_ID_SIG_ACTIVATION_HEIGHT)
+                    out.writeInt(networkId);   // [HC-129]
                 out.flush();
                 return Crypto.hash(bos.toByteArray());
             } catch (java.io.IOException e) {

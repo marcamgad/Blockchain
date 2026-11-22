@@ -79,6 +79,11 @@ public class Checkpoint {
      * votes and without any field boundaries.
      */
     public String computeCheckpointHash() {
+        return computeCheckpointHash(Config.NETWORK_ID);
+    }
+
+    /** [HC-129] The signed checkpoint hash on network {@code networkId} (covered from the activation height). */
+    public String computeCheckpointHash(int networkId) {
         try {
             java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
             java.io.DataOutputStream out = new java.io.DataOutputStream(bos);
@@ -89,6 +94,7 @@ public class Checkpoint {
                 out.writeInt(f == null ? -1 : b.length);
                 out.write(b);
             }
+            if (blockHeight >= Config.CHAIN_ID_SIG_ACTIVATION_HEIGHT) out.writeInt(networkId);   // [HC-129]
             out.flush();
             return Crypto.bytesToHex(Crypto.hash(bos.toByteArray()));
         } catch (java.io.IOException e) {

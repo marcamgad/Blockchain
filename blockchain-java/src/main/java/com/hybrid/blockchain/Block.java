@@ -75,10 +75,22 @@ public class Block {
      * {@link Config#BLOCK_SIG_V2_ACTIVATION_HEIGHT} keep the old form.
      */
     public byte[] signingDigest() {
+        return signingDigest(Config.NETWORK_ID);
+    }
+
+    /**
+     * [HC-129] The proposer's digest on network {@code networkId}: from
+     * {@link Config#CHAIN_ID_SIG_ACTIVATION_HEIGHT} the network id is covered too, so a block
+     * signed on a test network is not a valid proposal on production with the same keys.
+     */
+    public byte[] signingDigest(int networkId) {
         byte[] headerHash = Crypto.hash(serializeCanonical());
         if (index < Config.BLOCK_SIG_V2_ACTIVATION_HEIGHT) return headerHash;
-        return Crypto.hashWithDomain("HYBRIDCHAIN-BLOCK-SIG-v1", headerHash,
-                (validatorId == null ? "" : validatorId).getBytes(StandardCharsets.UTF_8));
+        byte[] proposer = (validatorId == null ? "" : validatorId).getBytes(StandardCharsets.UTF_8);
+        if (index < Config.CHAIN_ID_SIG_ACTIVATION_HEIGHT)
+            return Crypto.hashWithDomain("HYBRIDCHAIN-BLOCK-SIG-v1", headerHash, proposer);
+        return Crypto.hashWithDomain("HYBRIDCHAIN-BLOCK-SIG-v2", headerHash, proposer,
+                java.nio.ByteBuffer.allocate(4).putInt(networkId).array());
     }
 
     /** [HC-091] Signs as proposer; set {@code validatorId} first (it is part of the signed digest). */
