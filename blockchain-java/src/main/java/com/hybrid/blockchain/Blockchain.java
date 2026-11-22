@@ -1756,9 +1756,17 @@ public class Blockchain {
                 if (tokenRegistry == null) throw new Exception("TokenRegistry not configured");
                 {
                     String tokenId = new String(tx.getData(), java.nio.charset.StandardCharsets.UTF_8).trim();
-                    tokenRegistry.transferToken(targetState, tokenId, tx.getFrom(), tx.getTo(), tx.getAmount());
-                    targetState.debit(tx.getFrom(), tx.getFee());
-                    targetState.incrementNonce(tx.getFrom());
+                    if (chargedTokenFailures(blockIndex)) {
+                        // [HC-145] fee and nonce first, then the transfer: a transfer that fails in
+                        // execution is a charged failure (it used to be dropped for free)
+                        targetState.debit(tx.getFrom(), tx.getFee());
+                        targetState.incrementNonce(tx.getFrom());
+                        charged(() -> tokenRegistry.transferToken(targetState, tokenId, tx.getFrom(), tx.getTo(), tx.getAmount()));
+                    } else {
+                        tokenRegistry.transferToken(targetState, tokenId, tx.getFrom(), tx.getTo(), tx.getAmount());
+                        targetState.debit(tx.getFrom(), tx.getFee());
+                        targetState.incrementNonce(tx.getFrom());
+                    }
                 }
                 return new ExecutionResult(0, null, null, transactionEvents);
             case TELEMETRY:
@@ -1926,15 +1934,17 @@ public class Blockchain {
                     targetState.debit(tx.getFrom(), tx.getFee());
                     targetState.incrementNonce(tx.getFrom());
                     if (tokenRegistry != null) {
-                        Map<String, Object> metadata = MAPPER.readValue(tx.getData(), Map.class);
-                        tokenRegistry.registerToken(targetState,   // [HC-175]
-                            (String) metadata.get("tokenId"),
-                            (String) metadata.get("name"),
-                            (String) metadata.get("symbol"),
-                            ((Number) metadata.get("decimals")).intValue(),
-                            ((Number) metadata.get("maxSupply")).longValue(),
-                            tx.getFrom()
-                        );
+                        chargedIf(chargedTokenFailures(blockIndex), () -> {   // [HC-145]
+                            Map<String, Object> metadata = MAPPER.readValue(tx.getData(), Map.class);
+                            tokenRegistry.registerToken(targetState,   // [HC-175]
+                                (String) metadata.get("tokenId"),
+                                (String) metadata.get("name"),
+                                (String) metadata.get("symbol"),
+                                ((Number) metadata.get("decimals")).intValue(),
+                                ((Number) metadata.get("maxSupply")).longValue(),
+                                tx.getFrom()
+                            );
+                        });
                     }
                 }
                 return new ExecutionResult(0, null, null, transactionEvents);
@@ -1945,7 +1955,8 @@ public class Blockchain {
                     targetState.incrementNonce(tx.getFrom());
                     if (tokenRegistry != null) {
                         String tokenId = new String(tx.getData(), java.nio.charset.StandardCharsets.UTF_8).trim();
-                        tokenRegistry.mintToken(targetState, tokenId, tx.getTo(), tx.getAmount());   // [HC-175]
+                        chargedIf(chargedTokenFailures(blockIndex),   // [HC-145]
+                                () -> tokenRegistry.mintToken(targetState, tokenId, tx.getTo(), tx.getAmount()));   // [HC-175]
                     }
                 }
                 return new ExecutionResult(0, null, null, transactionEvents);
@@ -1956,7 +1967,8 @@ public class Blockchain {
                     targetState.incrementNonce(tx.getFrom());
                     if (tokenRegistry != null) {
                         String tokenId = new String(tx.getData(), java.nio.charset.StandardCharsets.UTF_8).trim();
-                        tokenRegistry.burnToken(targetState, tokenId, tx.getFrom(), tx.getAmount());   // [HC-175]
+                        chargedIf(chargedTokenFailures(blockIndex),   // [HC-145]
+                                () -> tokenRegistry.burnToken(targetState, tokenId, tx.getFrom(), tx.getAmount()));   // [HC-175]
                     }
                 }
                 return new ExecutionResult(0, null, null, transactionEvents);
@@ -2090,6 +2102,38 @@ public class Blockchain {
             // not a proof envelope
         }
         return Crypto.deriveAddress(deviceKey).equals(tx.getFrom());
+    }
+
+    // ── [HC-145] charged failures for token transactions ─────────────────────
+    // A token transaction that passed validation but failed in execution (the second of two
+    // transfers exceeding the balance, a mint over the cap, a REGISTER with malformed metadata) was
+    // dropped from the block: free for its sender, while the leader paid a full re-simulation of the
+    // block for each one. Its fee and nonce are now charged and it is included with a FAILED receipt.
+    // Only for operations that change nothing before they fail (every token operation checks first),
+    // so the charged state is exactly "fee and nonce". IOT_MANAGEMENT can change lifecycle state
+    // before an action fails, so it keeps the old rule.
+
+    private interface StateAction {
+        void run() throws Exception;
+    }
+
+    private static boolean chargedTokenFailures(long blockIndex) {
+        return blockIndex >= Config.CHARGED_TOKEN_FAILURE_ACTIVATION_HEIGHT;
+    }
+
+    private static void charged(StateAction action) throws ChargedFailureException {
+        try {
+            action.run();
+        } catch (ChargedFailureException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new ChargedFailureException(e.getMessage(), e);
+        }
+    }
+
+    private static void chargedIf(boolean active, StateAction action) throws Exception {
+        if (active) charged(action);
+        else action.run();
     }
 
     /** [O-5] Mirrors the on-chain jail set into the consensus engine. */

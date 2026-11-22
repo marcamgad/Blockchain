@@ -194,7 +194,9 @@ class AuditRound3Test {
             int heightBefore = f.chain.getHeight();
             Block b = f.propose();   // createBlock, commit, apply: must not throw
             assertThat(f.chain.getHeight()).isEqualTo(heightBefore + 1);
-            assertThat(b.getTransactions().stream().filter(t -> t.getType() == Transaction.Type.TOKEN_MINT).count()).isEqualTo(1);
+            // [HC-145] the mint over the cap is included as a charged failure (fee paid, no tokens);
+            // before HC-145 it was dropped. Either way the cap holds and every node applies the block.
+            assertThat(b.getTransactions().stream().filter(t -> t.getType() == Transaction.Type.TOKEN_MINT).count()).isEqualTo(2);
             assertThat(f.chain.getTokenRegistry().getTokenInfo("T174").totalMinted).isEqualTo(6);
             assertThat(f.chain.getState().getTokenBalance(a.getAddress(), "T174")).isEqualTo(6);
             // the chain keeps going: the next proposal is applicable too
@@ -462,6 +464,42 @@ class AuditRound3Test {
     private static java.util.Map<String, Object> withoutTokens(java.util.Map<String, Object> json) {
         json.remove("tokens");
         return json;
+    }
+
+    /**
+     * [HC-145] A token transaction that passes validation but fails in execution (here: the second of
+     * two transfers that together exceed the balance) is included as a charged failure: the sender
+     * pays the fee and uses the nonce. It used to be dropped from the block for free, after costing
+     * the leader a full re-simulation.
+     */
+    @Test
+    void hc145_aFailingTokenTransactionIsCharged() throws Exception {
+        try (LedgerPoCFixture f = new LedgerPoCFixture()) {
+            TestKeyPair a = new TestKeyPair(14501);
+            f.fund(a.getAddress());
+            long fee = Math.max(1, f.chain.getCurrentBaseFee());
+            long n = f.chain.getNonce(a.getAddress());
+            String meta = "{\"tokenId\":\"T145\",\"name\":\"t\",\"symbol\":\"T\",\"decimals\":0,\"maxSupply\":0}";
+            f.chain.addTransaction(new Transaction.Builder().type(Transaction.Type.TOKEN_REGISTER).from(a.getAddress())
+                    .to(a.getAddress()).fee(fee).nonce(++n).data(meta.getBytes(StandardCharsets.UTF_8)).sign(a.getPrivateKey(), a.getPublicKey()));
+            f.propose();
+            f.chain.addTransaction(new Transaction.Builder().type(Transaction.Type.TOKEN_MINT).from(a.getAddress())
+                    .to(a.getAddress()).amount(100).fee(fee).nonce(++n).data("T145".getBytes(StandardCharsets.UTF_8)).sign(a.getPrivateKey(), a.getPublicKey()));
+            f.propose();
+            String to = "hb" + "45".repeat(20);
+            for (int i = 0; i < 2; i++) {
+                f.chain.addTransaction(new Transaction.Builder().type(Transaction.Type.TOKEN_TRANSFER).from(a.getAddress())
+                        .to(to).amount(80).fee(fee).nonce(++n).data("T145".getBytes(StandardCharsets.UTF_8)).sign(a.getPrivateKey(), a.getPublicKey()));
+            }
+            long nativeBefore = f.chain.getState().getBalance(a.getAddress());
+            Block b = f.propose();
+            assertThat(b.getTransactions().stream().filter(t -> t.getType() == Transaction.Type.TOKEN_TRANSFER).count())
+                    .as("both included: the second as a charged failure").isEqualTo(2);
+            assertThat(f.chain.getState().getTokenBalance(to, "T145")).isEqualTo(80);
+            assertThat(f.chain.getState().getTokenBalance(a.getAddress(), "T145")).isEqualTo(20);
+            assertThat(f.chain.getState().getBalance(a.getAddress())).as("two fees paid").isEqualTo(nativeBefore - 2 * fee);
+            assertThat(f.chain.getNonce(a.getAddress())).isEqualTo(n);
+        }
     }
 
     /** A commit certificate for {@code b} from validators 1..3 (a quorum of 4) in view 0, as sync receives it. */

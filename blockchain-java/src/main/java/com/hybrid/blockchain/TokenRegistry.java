@@ -138,6 +138,10 @@ public class TokenRegistry {
     /** Transfers {@code amount} of {@code tokenId} from sender to recipient in {@code state}. */
     public void transferToken(AccountState state, String tokenId, String from, String to, long amount) throws Exception {
         requireToken(state, tokenId);
+        if (amount < 0) throw new Exception("Negative token amount");
+        // [HC-145] checked before the debit, so a failing transfer changes nothing (charged failure)
+        if (!from.equals(to) && state.getTokenBalance(to, tokenId) > Long.MAX_VALUE - amount)
+            throw new Exception("Token balance overflow for " + to);
         state.debitToken(from, tokenId, amount);
         state.creditToken(to, tokenId, amount);
         log.debug("[TokenRegistry] Transferred {} of {} from {} to {}", amount, tokenId, from, to);
