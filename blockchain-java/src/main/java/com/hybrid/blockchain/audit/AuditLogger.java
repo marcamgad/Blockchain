@@ -28,6 +28,8 @@ public class AuditLogger {
     private static final Logger log = LoggerFactory.getLogger(AuditLogger.class);
 
     private final Queue<AuditEntry> auditLog;
+    /** [HC-182] entries kept in memory (the full trail is the SLF4J log) */
+    static final int MAX_IN_MEMORY = 10_000;
     private String lastEntryHash;
     private final String nodeId;
 
@@ -50,6 +52,8 @@ public class AuditLogger {
                 nodeId);
 
         auditLog.add(entry);
+        // [HC-182] bounded: the trail goes to the log (below); memory keeps only the latest entries
+        while (auditLog.size() > MAX_IN_MEMORY) auditLog.poll();
         lastEntryHash = entry.getHash();
 
         // Log to audit trail with SLF4J for structured logging

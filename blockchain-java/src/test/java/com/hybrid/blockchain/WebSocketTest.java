@@ -32,17 +32,17 @@ public class WebSocketTest {
         assertThat(eventBus.getSubscriberCount("blocks")).isEqualTo(2);
         assertThat(eventBus.getSubscriberCount("mempool")).isEqualTo(1);
         
-        // 2. Publish to 'blocks'
+        // 2. Publish to 'blocks' ([HC-181] delivery is asynchronous: verify with a timeout)
         String blockData = "New Block #1";
         eventBus.publish("blocks", blockData);
         
-        verify(session1, times(1)).sendMessage(any(TextMessage.class));
-        verify(session2, times(1)).sendMessage(any(TextMessage.class));
+        verify(session1, timeout(2000).times(1)).sendMessage(any(TextMessage.class));
+        verify(session2, timeout(2000).times(1)).sendMessage(any(TextMessage.class));
         
         // 3. Publish to 'mempool'
         eventBus.publish("mempool", "New Tx");
-        verify(session1, times(2)).sendMessage(any(TextMessage.class));
-        verify(session2, times(1)).sendMessage(any(TextMessage.class));
+        verify(session1, timeout(2000).times(2)).sendMessage(any(TextMessage.class));
+        verify(session2, after(300).times(1)).sendMessage(any(TextMessage.class));
     }
 
     @Test

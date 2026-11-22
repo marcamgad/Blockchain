@@ -100,6 +100,8 @@ public class App {
         blockchain.setGenesisManufacturers(Config.genesisManufacturers());
 
         // 10. Call blockchain.init()
+        // [HC-182] the production entry point wired no audit logger (only the unused legacy App did)
+        blockchain.setAuditLogger(new com.hybrid.blockchain.audit.AuditLogger(Config.NODE_ID));
         blockchain.init();
 
         // 11. Construct PeerNode with CA-signed certificate
@@ -183,7 +185,10 @@ public class App {
         SpringApplication api = new SpringApplication(IoTRestAPI.class);
         api.setDefaultProperties(java.util.Map.of("server.port", String.valueOf(Config.API_PORT)));
         try {
-            api.run(args);
+            org.springframework.context.ConfigurableApplicationContext ctx = api.run(args);
+            // [HC-181] the WebSocket handler subscribes clients on this bean; the chain never had one,
+            // so /ws/events accepted subscriptions that never received an event
+            blockchain.setEventBus(ctx.getBean(com.hybrid.blockchain.api.EventBus.class));
         } catch (Throwable t) {
             log.error("[API] REST API failed to start on port {}: {} - shutting the node down", Config.API_PORT, t.getMessage());
             System.exit(1);

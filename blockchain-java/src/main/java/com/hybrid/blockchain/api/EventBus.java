@@ -94,6 +94,8 @@ public class EventBus {
     public void removeSession(WebSocketSession session) {
         subscribers.values().forEach(set -> set.remove(session));
         sessionFilters.remove(session);
+        java.util.concurrent.ThreadPoolExecutor sender = senders.remove(session);   // [HC-181]
+        if (sender != null) sender.shutdownNow();
         log.info("[EventBus] Session {} removed from all topics", session.getId());
     }
 
@@ -104,6 +106,51 @@ public class EventBus {
      * @param topic   the topic to publish to
      * @param payload the event object to serialize and broadcast
      */
+    // ── [HC-181] asynchronous delivery ───────────────────────────────────────
+    /** Frames queued per session before a client that does not read is disconnected. */
+    static final int MAX_QUEUED_PER_SESSION = 256;
+
+    private final Map<WebSocketSession, java.util.concurrent.ThreadPoolExecutor> senders =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** Queues {@code message} for {@code session}; false if the client is too far behind (it is closed). */
+    private boolean enqueue(WebSocketSession session, TextMessage message) {
+        java.util.concurrent.ThreadPoolExecutor sender = senders.computeIfAbsent(session, s -> {
+            java.util.concurrent.ThreadPoolExecutor e = new java.util.concurrent.ThreadPoolExecutor(1, 1, 30,
+                    java.util.concurrent.TimeUnit.SECONDS, new java.util.concurrent.ArrayBlockingQueue<>(MAX_QUEUED_PER_SESSION),
+                    r -> {
+                        Thread t = new Thread(r, "ws-send-" + s.getId());
+                        t.setDaemon(true);
+                        return t;
+                    });
+            e.allowCoreThreadTimeOut(true);
+            return e;
+        });
+        try {
+            sender.execute(() -> {
+                try {
+                    synchronized (session) {
+                        if (session.isOpen()) session.sendMessage(message);
+                    }
+                } catch (IOException e) {
+                    log.warn("[EventBus] Failed to send to session {}: {}", session.getId(), e.getMessage());
+                    drop(session);
+                }
+            });
+            return true;
+        } catch (java.util.concurrent.RejectedExecutionException full) {
+            log.warn("[EventBus] Session {} is not reading ({} events queued): closing it", session.getId(), MAX_QUEUED_PER_SESSION);
+            drop(session);
+            return false;
+        }
+    }
+
+    private void drop(WebSocketSession session) {
+        java.util.concurrent.ThreadPoolExecutor sender = senders.remove(session);
+        if (sender != null) sender.shutdownNow();
+        try { session.close(); } catch (Exception ignored) { }
+    }
+
     public void publish(String topic, Object payload) {
         Set<WebSocketSession> sessions = subscribers.get(topic);
         if (sessions == null || sessions.isEmpty()) {
@@ -139,14 +186,10 @@ public class EventBus {
                 }
             }
 
-            try {
-                synchronized (session) {
-                    session.sendMessage(message);
-                }
-            } catch (IOException e) {
-                log.warn("[EventBus] Failed to send to session {}: {}", session.getId(), e.getMessage());
-                dead.add(session);
-            }
+            // [HC-181] hand the frame to the session's own sender: publish() runs on the chain's
+            // threads (block apply, submitTransaction hold the chain write lock), and a synchronous
+            // sendMessage to a client that stopped reading blocked every chain operation
+            if (!enqueue(session, message)) dead.add(session);
         }
 
         // Clean up dead sessions

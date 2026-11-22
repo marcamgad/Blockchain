@@ -89,11 +89,11 @@ class IoTIngressTest {
         bus.subscribe("transactions", s, Map.of("from", "bob"));
         // before: the second subscribe replaced the session's only filter, so "blocks" now
         // filtered on from=bob and alice's block was dropped
-        bus.publish("blocks", Map.of("miner", "alice"));
-        verify(s, times(1)).sendMessage(any(TextMessage.class));
+        bus.publish("blocks", Map.of("miner", "alice"));   // [HC-181] delivery is asynchronous
+        verify(s, timeout(2000).times(1)).sendMessage(any(TextMessage.class));
         bus.publish("transactions", Map.of("from", "carol"));
-        verify(s, times(1)).sendMessage(any(TextMessage.class));
+        verify(s, after(300).times(1)).sendMessage(any(TextMessage.class));
         bus.publish("transactions", Map.of("from", "bob"));
-        verify(s, times(2)).sendMessage(any(TextMessage.class));
+        verify(s, timeout(2000).times(2)).sendMessage(any(TextMessage.class));
     }
 }
