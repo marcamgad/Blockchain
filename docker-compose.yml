@@ -204,23 +204,43 @@ services:
     depends_on: ["node10"]
 
 volumes:
-  node1-data:  node1-logs:
-  node2-data:  node2-logs:
-  node3-data:  node3-logs:
-  node4-data:  node4-logs:
-  node5-data:  node5-logs:
-  node6-data:  node6-logs:
-  node7-data:  node7-logs:
-  node8-data:  node8-logs:
-  node9-data:  node9-logs:
-  node10-data: node10-logs:
-  node11-data: node11-logs:
-  node12-data: node12-logs:
-  node13-data: node13-logs:
-  node14-data: node14-logs:
-  node15-data: node15-logs:
-  node16-data: node16-logs:
-  node17-data: node17-logs:
-  node18-data: node18-logs:
-  node19-data: node19-logs:
-  node20-data: node20-logs:
+  node1-data:
+  node1-logs:
+  node2-data:
+  node2-logs:
+  node3-data:
+  node3-logs:
+  node4-data:
+  node4-logs:
+  node5-data:
+  node5-logs:
+  node6-data:
+  node6-logs:
+  node7-data:
+  node7-logs:
+  node8-data:
+  node8-logs:
+  node9-data:
+  node9-logs:
+  node10-data:
+  node10-logs:
+  node11-data:
+  node11-logs:
+  node12-data:
+  node12-logs:
+  node13-data:
+  node13-logs:
+  node14-data:
+  node14-logs:
+  node15-data:
+  node15-logs:
+  node16-data:
+  node16-logs:
+  node17-data:
+  node17-logs:
+  node18-data:
+  node18-logs:
+  node19-data:
+  node19-logs:
+  node20-data:
+  node20-logs:
