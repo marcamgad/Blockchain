@@ -106,7 +106,7 @@ public class PeerNode implements PBFTConsensus.PBFTMessenger {
     }
 
     // [HC-042] v2: handshake signatures are domain-separated (see handshakeDigest).
-    private static final int PROTOCOL_VERSION = 2;
+    private static final int PROTOCOL_VERSION = 3;   // [HC-154] HELLO carries the genesis hash
     /** [HC-067] most blocks served or accepted per sync message */
     static final int MAX_SYNC_BATCH = 50;
 
@@ -145,8 +145,8 @@ public class PeerNode implements PBFTConsensus.PBFTMessenger {
         return added;
     }
 
-    /** HELLO body: version (4) + network id (4) + rule flags (4) + nonce (32). */
-    private static final int HELLO_LENGTH = 4 + 4 + 4 + 32;
+    /** HELLO body: version (4) + network id (4) + rule flags (4) + nonce (32) + genesis hash (32, HC-154). */
+    private static final int HELLO_LENGTH = 4 + 4 + 4 + 32 + 32;
 
     /**
      * [HC-008] Consensus-rule flags a node must agree on with its peers. REQUIRE_QUANTUM_SIG is read
@@ -161,6 +161,24 @@ public class PeerNode implements PBFTConsensus.PBFTMessenger {
         if (remote != ruleFlags())
             throw new IOException("Consensus rule mismatch (REQUIRE_QUANTUM_SIG local=" + Config.REQUIRE_QUANTUM_SIG
                     + ", remote=" + ((remote & 1) == 1) + ")");
+    }
+
+    /**
+     * [HC-154] This node's genesis hash (32 bytes; zeros when unknown). Peers with another genesis
+     * (another validator set, network id, trusted manufacturers or activation heights) are refused
+     * at HELLO; they used to connect and then disagree on leaders, quorums and certificates.
+     */
+    private byte[] localGenesis() {
+        String g = blockchain == null ? null : blockchain.getGenesisHash();
+        if (g == null || g.length() != 64) return new byte[32];
+        return HexUtils.decode(g);
+    }
+
+    private void checkGenesis(DataInputStream in) throws IOException {
+        byte[] remote = new byte[32];
+        in.readFully(remote);
+        if (!java.util.Arrays.equals(remote, localGenesis()))
+            throw new IOException("Genesis mismatch: the peer runs another network configuration (HC-154)");
     }
 
     /** [HC-007] fixed CHALLENGE payload size: compressed secp256k1 key (33) + signature (64). */
@@ -886,6 +904,7 @@ public class PeerNode implements PBFTConsensus.PBFTMessenger {
         checkRuleFlags(in.readInt());
         byte[] remoteNonce = new byte[32];
         in.readFully(remoteNonce);
+        checkGenesis(in);   // [HC-154]
 
         sendHello(out, localNonce);
         sendChallenge(out, localPubKey, Crypto.sign(handshakeDigest(remoteNonce, localAddress, Config.NETWORK_ID), privateKey));
@@ -924,6 +943,7 @@ public class PeerNode implements PBFTConsensus.PBFTMessenger {
         checkRuleFlags(in.readInt());
         byte[] remoteNonce = new byte[32];
         in.readFully(remoteNonce);
+        checkGenesis(in);   // [HC-154]
 
         if (in.readInt() != MsgType.CHALLENGE.ordinal())
             throw new IOException("Expected CHALLENGE");
@@ -955,6 +975,7 @@ public class PeerNode implements PBFTConsensus.PBFTMessenger {
         out.writeInt(Config.NETWORK_ID);
         out.writeInt(ruleFlags());   // [HC-008]
         out.write(nonce);
+        out.write(localGenesis());   // [HC-154]
         out.flush();
     }
 

@@ -109,6 +109,18 @@ public class Blockchain {
 
     public void init() throws Exception {
         initChain();
+        // [HC-154] a node whose configuration disagrees with the genesis of its store refuses to start
+        // (a different or partial validator list used to compute another leader schedule and quorum
+        // and refuse valid certificates, with no error at start-up or at connection time)
+        Object stored = storage.getMeta("genesisParams");
+        String expected = consensusParamsDigest();
+        if (stored instanceof String && !expected.equals(stored)) {
+            throw new IllegalStateException("[HC-154] this node's consensus configuration (validators, network id, "
+                    + "trusted manufacturers or activation heights) differs from the genesis of its store: "
+                    + "configured " + expected + ", genesis " + stored);
+        }
+        if (stored == null)
+            log.warn("[INIT] store predates HC-154: its genesis does not record the consensus parameters");
         // [HC-127] consensus learns the height this node starts at (its watermarks follow it)
         if (consensus instanceof com.hybrid.blockchain.consensus.PBFTConsensus && !chain.isEmpty())
             ((com.hybrid.blockchain.consensus.PBFTConsensus) consensus).recordCommittedHeight(getLatestBlock().getIndex());
@@ -274,10 +286,16 @@ public class Blockchain {
             }
             // [HC-020] deterministic genesis: fixed timestamp and protocol-constant difficulty, so
             // every node started from empty storage computes the same genesis hash
-            Block genesis = new Block(0, Config.GENESIS_TIMESTAMP, new ArrayList<>(), "0000000000000000000000000000000000000000000000000000000000000000", Config.INITIAL_DIFFICULTY, state.calculateStateRoot());
+            // [HC-154] the genesis block commits to the consensus parameters (its parent hash is their
+            // digest), so a node configured with another validator set, network id, trusted
+            // manufacturers or activation heights has another genesis and cannot join silently
+            String params = consensusParamsDigest();
+            Block genesis = new Block(0, Config.GENESIS_TIMESTAMP, new ArrayList<>(), params, Config.INITIAL_DIFFICULTY, state.calculateStateRoot());
             genesis.setHash(genesis.calculateHash());
             chain.add(genesis);
             storage.saveBlock(genesis.getHash(), genesis);
+            storage.putMeta("genesisParams", params);
+            storage.putMeta("genesisHash", genesis.getHash());
             storage.saveUTXO(utxo.toJSON());
             storage.saveState(state);
             storage.putMeta("difficulty", difficulty);
@@ -2102,6 +2120,43 @@ public class Blockchain {
             // not a proof envelope
         }
         return Crypto.deriveAddress(deviceKey).equals(tx.getFrom());
+    }
+
+    // ── [HC-154] consensus parameters committed by genesis ───────────────────
+
+    /**
+     * Digest of every parameter all nodes of a network must share: network id, the validator set
+     * (sorted ids and keys), the genesis trusted manufacturers, and every
+     * {@code Config.*_ACTIVATION_HEIGHT} (by name, so a new one is included automatically).
+     */
+    public String consensusParamsDigest() {
+        List<byte[]> parts = new ArrayList<>();
+        parts.add(java.nio.ByteBuffer.allocate(4).putInt(Config.NETWORK_ID).array());
+        java.util.TreeMap<String, String> validators = new java.util.TreeMap<>();
+        List<Validator> vs = consensus == null ? null : consensus.getValidators();
+        if (vs != null) for (Validator v : vs) validators.put(v.getId(), v.getPublicKey() == null ? "" : HexUtils.encode(v.getPublicKey()));
+        for (Map.Entry<String, String> e : validators.entrySet())
+            parts.add((e.getKey() + "=" + e.getValue()).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        parts.add("manufacturers".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        for (Map.Entry<String, byte[]> m : genesisManufacturers.entrySet())
+            parts.add((m.getKey() + "=" + HexUtils.encode(m.getValue())).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        parts.add("activation".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        java.util.TreeMap<String, Long> heights = new java.util.TreeMap<>();
+        for (java.lang.reflect.Field f : Config.class.getFields()) {
+            if (f.getName().endsWith("_ACTIVATION_HEIGHT") && f.getType() == long.class
+                    && java.lang.reflect.Modifier.isStatic(f.getModifiers())) {
+                try { heights.put(f.getName(), f.getLong(null)); } catch (IllegalAccessException ignored) { }
+            }
+        }
+        for (Map.Entry<String, Long> h : heights.entrySet())
+            parts.add((h.getKey() + "=" + h.getValue()).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        return Crypto.bytesToHex(Crypto.hashWithDomain("HYBRIDCHAIN-GENESIS-PARAMS-v1", parts.toArray(new byte[0][])));
+    }
+
+    /** [HC-154] The genesis block hash of this node's store (null for a store that predates it). */
+    public String getGenesisHash() {
+        Object h = storage.getMeta("genesisHash");
+        return h instanceof String ? (String) h : null;
     }
 
     // ── [HC-145] charged failures for token transactions ─────────────────────

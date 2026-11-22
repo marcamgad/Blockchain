@@ -39,7 +39,8 @@ public class BlockStructureTest {
         Block genesis = blockchain.getStorage().loadBlockByHeight(0);
         assertThat(genesis).isNotNull();
         assertThat(genesis.getIndex()).isEqualTo(0);
-        assertThat(genesis.getPreviousHash()).isEqualTo("0000000000000000000000000000000000000000000000000000000000000000");
+        // [HC-154] the genesis parent hash is the digest of the consensus parameters (it was zeros)
+        assertThat(genesis.getPreviousHash()).isEqualTo(blockchain.consensusParamsDigest());
         assertThat(genesis.getTimestamp()).isLessThanOrEqualTo(System.currentTimeMillis());
     }
 
