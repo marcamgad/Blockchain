@@ -34,6 +34,9 @@ public class Blockchain {
     private final RateLimiter transactionRateLimiter;
     private volatile boolean paused = false;   // [HC-034] written by REST, read by the proposer thread
     private final ReadWriteLock lock = new ReentrantReadWriteLock();
+
+    /** [HC-164] The chain lock, so REST reads of live state exclude block apply. */
+    public ReadWriteLock getChainLock() { return lock; }
     private TokenRegistry tokenRegistry;
     private com.hybrid.blockchain.api.EventBus eventBus;
     private PeerNode peerNode;
@@ -1241,7 +1244,12 @@ public class Blockchain {
         // confirmations (chain size >= 7 means block at index 0 has 6 confirmations)
         if (chain.size() >= 7) {
             Block finalizedBlock = chain.get(chain.size() - 7);
-            hardwareManager.commitDeferredActions(finalizedBlock.getHash());
+            // [HC-152] the blocks still waiting for finality keep their queued actions; entries of
+            // simulations, reverted calls and rejected blocks belong to none of them and are dropped
+            java.util.Set<String> awaiting = new java.util.HashSet<>();
+            for (int i = chain.size() - 6; i < chain.size(); i++) awaiting.add(chain.get(i).getHash());
+            awaiting.add(block.getHash());
+            hardwareManager.commitDeferredActions(finalizedBlock.getHash(), awaiting);
         }
 
         String computedStateRoot = state.calculateStateRoot();
