@@ -580,6 +580,13 @@ public class Blockchain {
                     if (iotBalance < tx.getFee())
                         throw new Exception("Insufficient funds for iot tx fee");
                 }
+                // [HC-168] admission only (blocks keep their rule: an unknown action is a no-op):
+                // an unknown or misspelt action used to be accepted, do nothing and still cost the fee
+                if (!skipNonce && tx.getType() == Transaction.Type.IOT_MANAGEMENT) {
+                    Object action = tx.getData() == null ? null : MAPPER.readValue(tx.getData(), Map.class).get("action");
+                    if (!(action instanceof String) || !IOT_ACTIONS.contains(action))
+                        throw new Exception("Unknown IoT action " + action + "; expected one of " + IOT_ACTIONS);
+                }
                 break;
             case MINT:
                 if (tx.getFrom() != null)
@@ -2101,7 +2108,7 @@ public class Blockchain {
         Map<String, Object> data = MAPPER.readValue(tx.getData(), Map.class);
         String action = (String) data.get("action");
         DeviceLifecycleManager lifecycle = targetState.getLifecycleManager();
-        handleIoTAction(lifecycle, action, data, tx.getFrom(), timestamp);
+        handleIoTAction(lifecycle, action, data, tx.getFrom(), timestamp, blockHeight);
     }
 
     /**
@@ -2206,7 +2213,11 @@ public class Blockchain {
         }
     }
 
-    private void handleIoTAction(DeviceLifecycleManager lifecycle, String action, Map<String, Object> data, String from, long timestamp) throws Exception {
+    /** [HC-168] The IoT management actions a transaction may carry. */
+    static final java.util.Set<String> IOT_ACTIONS = java.util.Set.of(
+            "PROVISION", "ACTIVATE", "SUSPEND", "RESUME", "REVOKE", "DECOMMISSION", "UPDATE_FIRMWARE");
+
+    private void handleIoTAction(DeviceLifecycleManager lifecycle, String action, Map<String, Object> data, String from, long timestamp, long blockHeight) throws Exception {
         switch (action) {
             case "PROVISION":
                 String sig = (String) (data.containsKey("manufacturerSignature") ? data.get("manufacturerSignature") : data.get("signature"));
@@ -2227,6 +2238,11 @@ public class Blockchain {
                 break;
             case "REVOKE":
                 lifecycle.revokeDevice((String) data.get("deviceId"), from, (String) data.get("reason"));
+                break;
+            case "DECOMMISSION":
+                // [HC-168] decommissionDevice existed but no transaction could reach it
+                if (blockHeight >= Config.IOT_DECOMMISSION_ACTIVATION_HEIGHT)
+                    lifecycle.decommissionDevice((String) data.get("deviceId"), from);
                 break;
             case "UPDATE_FIRMWARE":
                 // [HC-074] optional manufacturer signature over firmwareDigest -> VERIFIED

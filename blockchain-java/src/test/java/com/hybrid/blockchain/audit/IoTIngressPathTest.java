@@ -117,6 +117,29 @@ class IoTIngressPathTest {
     }
 
     @Test
+    @DisplayName("[HC-168] DECOMMISSION is reachable; an unknown action is refused at admission")
+    void decommissionAndUnknownActions() throws Exception {
+        try (LedgerPoCFixture f = new LedgerPoCFixture(trustAcme())) {
+            f.fund(OWNER.getAddress());
+            TestKeyPair device = new TestKeyPair(16801);
+            register(f, "dev-dc", device, false);
+            Map<String, Object> revoke = new LinkedHashMap<>(Map.of("action", "REVOKE", "deviceId", "dev-dc", "reason", "end of life"));
+            f.chain.addTransaction(management(f, revoke, f.chain.getNonce(OWNER.getAddress()) + 1));
+            f.propose();
+            assertThat(status(f, "dev-dc")).isEqualTo("REVOKED");
+            Map<String, Object> decommission = new LinkedHashMap<>(Map.of("action", "DECOMMISSION", "deviceId", "dev-dc"));
+            f.chain.addTransaction(management(f, decommission, f.chain.getNonce(OWNER.getAddress()) + 1));
+            f.propose();
+            assertThat(status(f, "dev-dc")).isEqualTo("DECOMMISSIONED");
+
+            Map<String, Object> typo = new LinkedHashMap<>(Map.of("action", "DECOMISSION", "deviceId", "dev-dc"));
+            org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+                    f.chain.addTransaction(management(f, typo, f.chain.getNonce(OWNER.getAddress()) + 1)))
+                    .hasMessageContaining("Unknown IoT action");
+        }
+    }
+
+    @Test
     @DisplayName("[HC-107] a manufacturer in the genesis trust list lets a device be provisioned and activated through blocks")
     void genesisManufacturerEnablesRegistration() throws Exception {
         try (LedgerPoCFixture f = new LedgerPoCFixture(trustAcme())) {

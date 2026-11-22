@@ -163,6 +163,9 @@ public final class Config {
      */
     public static final long CHARGED_TOKEN_FAILURE_ACTIVATION_HEIGHT = 0L;
 
+    /** [HC-168] From this height an IOT_MANAGEMENT DECOMMISSION action executes (it was a no-op). 0 = new networks. */
+    public static final long IOT_DECOMMISSION_ACTIVATION_HEIGHT = 0L;
+
     /**
      * [O-6] Protocol constant (not an environment flag: a per-node setting would change validity).
      * PRIVATE_TRANSFER moves no value, so it is rejected. Consensus rule: a chain that already
