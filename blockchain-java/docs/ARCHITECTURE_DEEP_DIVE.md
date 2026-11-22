@@ -318,7 +318,7 @@ All integers are big-endian (`DataOutputStream`). "Hash" means SHA-256 (`Crypto.
 
 **Verification** (`Transaction.verify`):
 1. `hq` sender: `verifyHybridBound()`. The address must equal `"hq" ‖ hex(hashWithDomain("HYBRIDCHAIN-ADDR-HYBRID-v1", ecPub, mldsaPub)[0..20])`, and **both** signatures must verify.
-2. `hb` sender: `deriveAddress(pubKey) == from`, ECDSA verifies, and if `REQUIRE_QUANTUM_SIG` (default **true**) the ML-DSA signature verifies too. The ML-DSA key is not bound to an `hb` account, so this adds no real post-quantum protection there (HC-079).
+2. `hb` sender: `deriveAddress(pubKey) == from` and ECDSA verifies. Since HC-156 no ML-DSA signature is required: it was checked against a key the transaction itself carried, so it protected nothing (HC-079).
 
 ### 6.3 Transaction types (ordinals are consensus)
 

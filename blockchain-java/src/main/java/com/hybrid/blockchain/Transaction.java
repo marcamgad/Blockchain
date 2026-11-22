@@ -379,15 +379,14 @@ public final class Transaction {
         if (!Crypto.deriveAddress(pubKey).equals(from))
             return false;
 
-        byte[] payload = signingPayload();
-        boolean ecValid = Crypto.verify(payload, signature, pubKey);
-        if (!ecValid) return false;
-
-        // FIX 2: Enforce Dilithium hybrid signature check if required
-        if (Config.REQUIRE_QUANTUM_SIG) {
-            return verifyQuantumSignature();
-        }
-        return true;
+        // [HC-156] An "hb" address is derived from the ECDSA key alone. Requiring an ML-DSA signature
+        // here (REQUIRE_QUANTUM_SIG) checked it against the ML-DSA key the transaction itself carries:
+        // whoever can forge ECDSA attaches their own ML-DSA key and passes, so the rule gave no
+        // post-quantum protection while costing 7x per transaction (8,132 B vs 1,092 B for a
+        // telemetry tx; 4.28 vs 32 tx/s per block). Post-quantum protection is the "hq" address,
+        // which binds both keys and always needs both signatures (verifyHybridBound, HC-079).
+        // An ML-DSA signature attached to an hb transaction is ignored.
+        return Crypto.verify(signingPayload(), signature, pubKey);
     }
 
     /** True if the ML-DSA signature is present and verifies over the signed payload. */

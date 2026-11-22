@@ -49,11 +49,21 @@ class ProductionSignatureRuleTest {
                     hybrid.getValidUntilBlock(), hybrid.getInputs(), hybrid.getOutputs(), hybrid.getPubKey(),
                     hybrid.getSignature(), other.getPublic().getEncoded(), hybrid.getDilithiumSignature());
             System.out.println("FOREIGN_PQ=" + foreignPq.verify());
+
+            // [HC-156] post-quantum protection is the hq address: both keys bound, both signatures needed
+            Transaction hq = new Transaction.Builder().type(Transaction.Type.ACCOUNT).to("bob").amount(1).fee(1).nonce(1)
+                    .signHybridBound(ec.getPrivateKey(), ec.getPublicKey(), pq.getPrivate(), pq.getPublic());
+            System.out.println("HQ=" + hq.verify());
+            Transaction hqForeignPq = new Transaction(hq.getType(), hq.getFrom(), hq.getTo(), hq.getAmount(),
+                    hq.getFee(), hq.getNonce(), hq.getTimestamp(), hq.getNetworkId(), hq.getData(),
+                    hq.getValidUntilBlock(), hq.getInputs(), hq.getOutputs(), hq.getPubKey(),
+                    hq.getSignature(), other.getPublic().getEncoded(), hq.getDilithiumSignature());
+            System.out.println("HQ_FOREIGN_PQ=" + hqForeignPq.verify());
         }
     }
 
     @Test
-    @DisplayName("with REQUIRE_QUANTUM_SIG=true: EC-only rejected, EC+ML-DSA accepted, tampering rejected")
+    @DisplayName("[HC-156] with REQUIRE_QUANTUM_SIG=true: hb needs only its (bound) ECDSA signature; hq needs both bound keys")
     void productionRule() throws Exception {
         List<String> cmd = new ArrayList<>(List.of(System.getProperty("java.home") + "/bin/java",
                 "-DREQUIRE_QUANTUM_SIG=true", "-DDEBUG=true",
@@ -66,6 +76,9 @@ class ProductionSignatureRuleTest {
             while ((line = r.readLine()) != null) out.add(line);
         }
         assertThat(p.waitFor()).as(String.join("\n", out)).isZero();
-        assertThat(out).contains("REQUIRE=true", "EC_ONLY=false", "HYBRID=true", "TAMPERED=false", "FOREIGN_PQ=false");
+        // hb: the ML-DSA key is bound to nothing, so it is not required (EC_ONLY) and not checked
+        // (FOREIGN_PQ); tampering still fails on the ECDSA signature. hq: a foreign ML-DSA key fails.
+        assertThat(out).contains("REQUIRE=true", "EC_ONLY=true", "HYBRID=true", "TAMPERED=false", "FOREIGN_PQ=true",
+                "HQ=true", "HQ_FOREIGN_PQ=false");
     }
 }

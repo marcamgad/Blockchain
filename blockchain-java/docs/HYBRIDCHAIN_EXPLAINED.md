@@ -390,7 +390,7 @@ A rejected block leaves no stored side effects (HC-024). Writes are staged and c
 | Use | Algorithm | Notes |
 |---|---|---|
 | Account and validator signatures | ECDSA on secp256k1, SHA-256 | Low-S enforced. The full 32-byte digest is signed; an old bug signed only part of the message (HC-040). |
-| Post-quantum signatures | ML-DSA (FIPS 204) via BouncyCastle | Required on every transaction by default (`REQUIRE_QUANTUM_SIG=true`). See the open finding HC-079 below. |
+| Post-quantum signatures | ML-DSA (FIPS 204) via BouncyCastle | Required, together with ECDSA, for every transaction from an `hq` address (both keys bound to the address). Not required for `hb` addresses, where it was bound to nothing (HC-156). |
 | Addresses | `"hb"` + 20 bytes of hash(ECDSA key), or `"hq"` + 20 bytes of hash(domain, ECDSA key, ML-DSA key) | `hq` accounts are bound to both keys (HC-079). No checksum yet. |
 | Hashing | SHA-256, with `Crypto.hashWithDomain` for domain separation | Every signed structure has its own domain tag. |
 | Merkle trees | `MerkleTree.java` (transactions), `MerklePatriciaTrie.java` (accounts, contract storage) | The odd-leaf duplication bug is fixed (HC-030). |
@@ -626,7 +626,7 @@ Every setting can be given as an environment variable or a Java system property 
 | `IS_SEED` / `SEED_PEER` | false / none | Seed-node behaviour and the seed to contact. |
 | `MIN_PEERS` | 1 | Minimum peers for gossip (HC-001). |
 | `MAX_BLOCKS` | 0 (keep all) | Keep only the last N blocks (`PrunedBlockchain`). |
-| `REQUIRE_QUANTUM_SIG` | true | Require the ML-DSA signature on transactions. Must be the same on every node. |
+| `REQUIRE_QUANTUM_SIG` | true | No effect on transaction validity since HC-156 (`hq` addresses always need both signatures, `hb` addresses only ECDSA). Still compared in the P2P handshake, so keep one value per network. |
 | `MIN_FL_CONTRIBUTORS` | 3 | Minimum contributors for a federated-learning round. |
 | `FEE_HISTORY_ENABLED` | true | Keep fee history. |
 | `DEBUG` | false | Enables development fallbacks. **Never use in production.** |

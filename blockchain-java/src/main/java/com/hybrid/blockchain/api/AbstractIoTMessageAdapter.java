@@ -214,9 +214,8 @@ public abstract class AbstractIoTMessageAdapter implements IoTMessageAdapter {
 
         // [HC-108] the fee: built with none, every relayed reading was rejected once the base fee
         // reached its floor of 1 (after the first block)
-        // [HC-109] hybrid-signed: ECDSA-only transactions are invalid under the default
-        // REQUIRE_QUANTUM_SIG=true, so production nodes rejected every relayed reading
-        java.security.KeyPair pq = com.hybrid.blockchain.security.NodeQuantumKey.get();
+        // [HC-156] ECDSA-signed: the node's address is "hb", for which an ML-DSA signature protects
+        // nothing (HC-109 had added one only to satisfy the old rule, at 7x the size per reading)
         // [HC-110][HC-120] the node's next nonce (past its pending transactions), allocated and
         // submitted as one step across ALL of this node's adapters; [HC-104] admitted and gossiped
         Transaction tx = blockchain.submitOwnTransaction(nodeAddr, nonce -> new Transaction.Builder()
@@ -227,7 +226,7 @@ public abstract class AbstractIoTMessageAdapter implements IoTMessageAdapter {
                 .fee(Math.max(1, blockchain.getCurrentBaseFee()))
                 .data(payload)
                 .nonce(nonce)
-                .signHybrid(privKey, pubKey, pq.getPrivate(), pq.getPublic()));
+                .sign(privKey, pubKey));
         log.info("Submitted {} tx {} for device {}", type, tx.getTxid(), deviceId);
         return tx.getTxid();
     }

@@ -37,8 +37,12 @@ public final class Config {
     public static final boolean FEE_HISTORY_ENABLED = getBooleanEnv("FEE_HISTORY_ENABLED", true);
 
     // ─── Quantum Security ─────────────────────────────────────────────────────
-    // FIX 2: When true, any transaction missing a Dilithium signature is rejected.
-    /** Require hybrid ECDSA+Dilithium signatures on every transaction. Default false for backward compat. */
+    /**
+     * [HC-156] No longer changes transaction validity: an ML-DSA signature on an "hb" transaction
+     * was checked against a key the transaction itself carried, so it protected nothing. Post-quantum
+     * accounts are "hq" addresses (both keys bound, both signatures always required). Still compared
+     * in the P2P handshake (HC-008), so a network keeps one value.
+     */
     public static final boolean REQUIRE_QUANTUM_SIG = getBooleanEnv("REQUIRE_QUANTUM_SIG", true);
 
     /**

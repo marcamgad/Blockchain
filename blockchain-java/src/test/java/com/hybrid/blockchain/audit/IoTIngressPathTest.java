@@ -134,7 +134,7 @@ class IoTIngressPathTest {
     }
 
     @Test
-    @DisplayName("[HC-108][HC-109] a gateway-relayed reading pays the base fee, is hybrid-signed, and becomes contract-visible")
+    @DisplayName("[HC-108][HC-156] a gateway-relayed reading pays the base fee, is ECDSA-signed and small, and becomes contract-visible")
     void gatewayReadingIsIncluded() throws Exception {
         try (LedgerPoCFixture f = new LedgerPoCFixture(trustAcme())) {
             f.fund(OWNER.getAddress());
@@ -148,7 +148,8 @@ class IoTIngressPathTest {
             Transaction tx = pending(f, txid);
             assertThat(tx).as("admitted to the mempool").isNotNull();
             assertThat(tx.getFee()).as("[HC-108]").isGreaterThanOrEqualTo(f.chain.getCurrentBaseFee());
-            assertThat(tx.verifyQuantumSignature()).as("[HC-109] valid under REQUIRE_QUANTUM_SIG=true").isTrue();
+            assertThat(tx.verify()).as("[HC-156] a valid hb transaction").isTrue();
+            assertThat(tx.getDilithiumSignature()).as("[HC-156] no unbound ML-DSA signature (7x the size)").isNull();
 
             Block b = f.propose();
             assertThat(b.getTransactions()).anyMatch(t -> t.getId().equals(txid));
