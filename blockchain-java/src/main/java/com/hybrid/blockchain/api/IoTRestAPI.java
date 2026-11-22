@@ -56,7 +56,9 @@ public class IoTRestAPI {
     private final RateLimiter apiRateLimiter = RateLimiter.Presets.apiLimiter();
     private final RateLimiter transactionSubmitLimiter = new RateLimiter(40, 40, 60000);
 
-    private final ReentrantReadWriteLock blockchainLock = new ReentrantReadWriteLock();
+    // [HC-164] the CHAIN lock (set in init): it used to be a lock private to this controller, so REST
+    // reads of live state ran concurrently with block apply (500s, or values mixed from two heights)
+    private java.util.concurrent.locks.ReadWriteLock blockchainLock = new ReentrantReadWriteLock();
 
     private static Blockchain sharedBlockchain;
     private static PeerNode sharedPeerNode;
@@ -76,6 +78,7 @@ public class IoTRestAPI {
 
         this.blockchain = sharedBlockchain;
         this.mempool = blockchain.getMempool();
+        if (blockchain.getChainLock() != null) this.blockchainLock = blockchain.getChainLock();   // [HC-164]
 
         // PBFT specific setup
         if (sharedPbft != null) {
