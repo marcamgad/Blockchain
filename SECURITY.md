@@ -1,21 +1,28 @@
-# Security Policy
+# Security policy
 
-## Supported Versions
+HybridChain is a single-developer research prototype. Do not run it where a security failure
+could cost money or safety; see the Status section of the [README](README.md).
 
-Use this section to tell people about which versions of your project are
-currently being supported with security updates.
+## Supported versions
 
-| Version | Supported          |
-| ------- | ------------------ |
-| 5.1.x   | :white_check_mark: |
-| 5.0.x   | :x:                |
-| 4.0.x   | :white_check_mark: |
-| < 4.0   | :x:                |
+There are no releases. Security fixes go to the `main` branch only (the project version is
+`1.0-SNAPSHOT`). Consensus-rule fixes usually take effect from genesis, so a network running an
+older commit must restart from fresh storage to pick them up.
 
-## Reporting a Vulnerability
+## Reporting a vulnerability
 
-Use this section to tell people how to report a vulnerability.
+Please report privately, not in a public issue:
 
-Tell them where to go, how often they can expect to get an update on a
-reported vulnerability, what to expect if the vulnerability is accepted or
-declined, etc.
+1. Open the repository on GitHub, go to **Security → Report a vulnerability**, and describe the
+   problem (GitHub private vulnerability reporting).
+2. Include the commit you tested, the steps or a proof-of-concept test, and what an attacker gains.
+
+The maintainer aims to acknowledge a report within 7 days and to agree on a disclosure date with
+you before any public write-up. Fixed findings are recorded in [`blockchain-java/docs/audit/`](blockchain-java/docs/audit/)
+with a regression test, and credited if you wish.
+
+## Scope
+
+In scope: the Java node (`blockchain-java/`), its consensus, ledger, VM, P2P and REST code, the
+Docker images and the scripts that generate keys. Out of scope: the root-level Node.js prototype
+(`*.js`, kept for history and not maintained).
