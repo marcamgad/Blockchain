@@ -712,7 +712,11 @@ public class PeerNode implements PBFTConsensus.PBFTMessenger {
                 } finally {
                     pendingHandshakes.decrementAndGet();
                 }
-                socket.setSoTimeout(0);   // authenticated peers may legitimately stay quiet
+                // [HC-135] authenticated peers send a PING when idle, so silence for longer than the
+                // idle timeout means the peer is gone (NAT timeout, cable, frozen host). With a read
+                // timeout of 0 the reader blocked for ever, the entry stayed, messages to it vanished
+                // and nothing redialled. The timeout ends this loop; cleanup and mesh redial follow.
+                socket.setSoTimeout((int) Math.max(0, Math.min(Integer.MAX_VALUE, readIdleTimeoutMs)));
 
                 if (peerManager.isBanned(socket.getInetAddress().getHostAddress())) {
                     log.warn("[P2P] Rejecting banned peer {}", remotePeerId);
@@ -731,6 +735,7 @@ public class PeerNode implements PBFTConsensus.PBFTMessenger {
                 }
 
                 peerConnections.put(remotePeerId, out);
+                outbound.computeIfAbsent(out, Outbound::new);   // [HC-135] the writer (and its PINGs) starts now
                 log.info("[P2P] Secure session established with {} ID: {} (Local: {})",
                         socket.getInetAddress(), remotePeerId, localDID);
 
@@ -746,6 +751,7 @@ public class PeerNode implements PBFTConsensus.PBFTMessenger {
                     in.readFully(jsonBytes);
 
                     P2PMessage msg = mapper.readValue(jsonBytes, P2PMessage.class);
+                    if (msg.getType() == P2PMessage.Type.PING) continue;   // [HC-135] keepalive only
                     gossipEngine.onMessageReceived(msg, remotePeerId);
                 }
             } catch (Exception e) {
@@ -783,6 +789,23 @@ public class PeerNode implements PBFTConsensus.PBFTMessenger {
 
     private final Map<DataOutputStream, Outbound> outbound = new ConcurrentHashMap<>();
 
+    // ── [HC-135] keepalive ───────────────────────────────────────────────────
+    /** Idle time after which a connection's writer sends a PING. */
+    private volatile long keepaliveMs = 15_000;
+    /** Silence after which a connection is closed (three missed PINGs). */
+    private volatile long readIdleTimeoutMs = 45_000;
+
+    /** Test hook: keepalive timing (pingMs <= 0 sends no PINGs: a peer that went silent). */
+    void setKeepalive(long pingMs, long idleTimeoutMs) {
+        this.keepaliveMs = pingMs;
+        this.readIdleTimeoutMs = idleTimeoutMs;
+    }
+
+    private byte[] pingFrame() throws IOException {
+        byte[] ts = Long.toString(System.currentTimeMillis()).getBytes(StandardCharsets.UTF_8);
+        return new ObjectMapper().writeValueAsBytes(P2PMessage.create(localAddress, privateKey, P2PMessage.Type.PING, ts));
+    }
+
     private final class Outbound implements Runnable {
         final DataOutputStream out;
         final java.util.concurrent.BlockingQueue<byte[]> queue =
@@ -799,12 +822,18 @@ public class PeerNode implements PBFTConsensus.PBFTMessenger {
         @Override
         public void run() {
             try {
+                long lastWrite = System.currentTimeMillis();
                 while (!closed) {
-                    byte[] frame = queue.poll(1, java.util.concurrent.TimeUnit.SECONDS);
-                    if (frame == null) continue;
+                    long ping = keepaliveMs;
+                    byte[] frame = queue.poll(ping > 0 ? Math.min(1000, ping) : 1000, java.util.concurrent.TimeUnit.MILLISECONDS);
+                    if (frame == null) {
+                        if (ping <= 0 || System.currentTimeMillis() - lastWrite < ping) continue;
+                        frame = pingFrame();   // [HC-135] idle: tell the peer we are alive
+                    }
                     out.writeInt(frame.length);
                     out.write(frame);
                     out.flush();
+                    lastWrite = System.currentTimeMillis();
                 }
             } catch (Exception e) {
                 // the socket closed or failed: handleConnection cleans up the connection
