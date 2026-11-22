@@ -17,6 +17,7 @@ import java.util.Map;
 import java.util.Collections;
 
 public class Storage implements AutoCloseable {
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(Storage.class);
     public static class Checkpoint {
         private int blockHeight;
         private String blockHash;
@@ -52,10 +53,59 @@ public class Storage implements AutoCloseable {
     private final ThreadLocal<Map<String, Object>> batchValues = new ThreadLocal<>();
     private static final Object DELETED = new Object();
 
+    /**
+     * [HC-160] Every database access holds the read side; {@link #close()} takes the write side. The
+     * closed flag was a check-then-use: close() during a REST read inside db.get or an iterator was a
+     * use-after-close in the LevelDB JNI binding (a process crash, not an exception).
+     */
+    private final java.util.concurrent.locks.ReentrantReadWriteLock dbGuard = new java.util.concurrent.locks.ReentrantReadWriteLock();
+
+    private interface DbAction<T> {
+        T run() throws Exception;
+    }
+
+    private <T> T guarded(DbAction<T> action) throws Exception {
+        dbGuard.readLock().lock();
+        try {
+            ensureOpen();
+            return action.run();
+        } finally {
+            dbGuard.readLock().unlock();
+        }
+    }
+
+    /** [HC-160] Holds the read side for an iterator's lifetime (declare it before the iterator). */
+    private final class IterationGuard implements AutoCloseable {
+        IterationGuard() {
+            dbGuard.readLock().lock();
+            try {
+                ensureOpen();
+            } catch (RuntimeException e) {
+                dbGuard.readLock().unlock();
+                throw e;
+            }
+        }
+
+        @Override
+        public void close() {
+            dbGuard.readLock().unlock();
+        }
+    }
+
+    private <T> T guardedUnchecked(DbAction<T> action) {
+        try {
+            return guarded(action);
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new RuntimeException(e);
+        }
+    }
+
     public void beginBatch() {
         ensureOpen();
         if (batch.get() != null) throw new IllegalStateException("a write batch is already open on this thread");
-        batch.set(db.createWriteBatch());
+        batch.set(guardedUnchecked(db::createWriteBatch));
         batchCacheKeys.set(new java.util.HashSet<>());
         batchValues.set(new HashMap<>());
     }
@@ -65,7 +115,13 @@ public class Storage implements AutoCloseable {
         WriteBatch b = batch.get();
         if (b == null) return;
         try {
-            db.write(b, new WriteOptions().sync(true));
+            try {
+                guarded(() -> { db.write(b, new WriteOptions().sync(true)); return null; });
+            } catch (IOException | RuntimeException e) {
+                throw e;
+            } catch (Exception e) {
+                throw new IOException(e);
+            }
         } finally {
             batch.remove();
             batchCacheKeys.remove();
@@ -92,9 +148,9 @@ public class Storage implements AutoCloseable {
             b.put(key, value);
             batchCacheKeys.get().add(cacheKey);
         } else if (options != null) {
-            db.put(key, value, options);
+            guardedUnchecked(() -> { db.put(key, value, options); return null; });   // [HC-160]
         } else {
-            db.put(key, value);
+            guardedUnchecked(() -> { db.put(key, value); return null; });
         }
     }
 
@@ -104,7 +160,7 @@ public class Storage implements AutoCloseable {
             b.delete(key);
             batchCacheKeys.get().add(cacheKey);
         } else {
-            db.delete(key);
+            guardedUnchecked(() -> { db.delete(key); return null; });   // [HC-160]
         }
     }
     private final ObjectMapper mapper;
@@ -220,7 +276,7 @@ public class Storage implements AutoCloseable {
         try {
             String sk = secureKey(key);
             if (sk == null) return null;
-            byte[] encrypted = db.get(bytes(sk));
+            byte[] encrypted = guarded(() -> db.get(bytes(sk)));   // [HC-160]
             if (encrypted == null) return null;
             byte[] decrypted = decrypt(encrypted, sk);
             T value = mapper.readValue(decrypted, clazz);
@@ -342,9 +398,14 @@ public class Storage implements AutoCloseable {
 
     @Override
     public void close() throws IOException {
-        if (closed) return;
-        closed = true;
-        db.close();
+        dbGuard.writeLock().lock();   // [HC-160] waits for in-flight reads, writes and iterators
+        try {
+            if (closed) return;
+            closed = true;
+            db.close();
+        } finally {
+            dbGuard.writeLock().unlock();
+        }
     }
     public void saveSnapshot(
         int height,
@@ -421,11 +482,54 @@ public class Storage implements AutoCloseable {
      * @param cursor  pagination cursor (null for first page; use the last returned txid as cursor)
      * @return list of transaction IDs in reverse-chronological order
      */
-    public java.util.List<String> getAddressTransactions(String address, int limit, String cursor) {
+    /** [HC-158] One page of an address's transactions, newest first, and the cursor of the next page. */
+    public static final class AddressPage {
+        public final java.util.List<String> txids;
+        /** The sort key of the last item, to pass as the next cursor; null when this was the last page. */
+        public final String nextCursor;
+
+        AddressPage(java.util.List<String> txids, String nextCursor) {
+            this.txids = txids;
+            this.nextCursor = nextCursor;
+        }
+    }
+
+    /**
+     * [HC-158] Newest first. {@code cursor} is the {@link AddressPage#nextCursor} of the previous page
+     * (the full sort key {@code <timestamp>_<txid>} of its last item). The cursor used to be a txid,
+     * sought as {@code addridx:<addr>:<txid>} although the keys are {@code addridx:<addr>:<ts>_<txid>},
+     * so the second page was empty or started at an unrelated time, and it ran oldest first.
+     */
+    public AddressPage getAddressTransactionPage(String address, int limit, String cursor) {
         java.util.List<String> result = new java.util.ArrayList<>();
         String prefix = "addridx:" + address + ":";
-        
-        try (DBIterator it = db.iterator()) {
+        String lastKey = null;
+        try (IterationGuard guard = new IterationGuard(); DBIterator it = db.iterator()) {   // [HC-160]
+            it.seek(bytes(prefix + (cursor == null ? "~" : cursor)));
+            if (cursor == null && !it.hasPrev()) it.seekToLast();
+            while (result.size() < limit && it.hasPrev()) {
+                Map.Entry<byte[], byte[]> entry = it.prev();
+                String k = asString(entry.getKey());
+                if (!k.startsWith(prefix)) break;
+                try {
+                    result.add(mapper.readValue(decrypt(entry.getValue(), k), String.class));
+                    lastKey = k.substring(prefix.length());
+                } catch (Exception e) {
+                    log.warn("[STORAGE] unreadable address index entry {}: {}", k, e.getMessage());
+                }
+            }
+        } catch (Exception e) {
+            log.warn("[STORAGE] address history for {} failed: {}", address, e.getMessage());
+        }
+        return new AddressPage(result, result.size() < limit ? null : lastKey);
+    }
+
+    public java.util.List<String> getAddressTransactions(String address, int limit, String cursor) {
+        if (cursor != null) return getAddressTransactionPage(address, limit, cursor).txids;   // [HC-158]
+        java.util.List<String> result = new java.util.ArrayList<>();
+        String prefix = "addridx:" + address + ":";
+
+        try (IterationGuard guard = new IterationGuard(); DBIterator it = db.iterator()) {   // [HC-160]
             if (cursor == null) {
                 // Iterating backwards to get newest first. 
                 // Prefix + "~" is a safe way to jump to the end of the address's entries.
@@ -546,7 +650,7 @@ public class Storage implements AutoCloseable {
         String startKey = prefix + String.format("%010d", fromBlock);
         String endKey = prefix + String.format("%010d", toBlock + 1);
 
-        try (DBIterator it = db.iterator()) {
+        try (IterationGuard guard = new IterationGuard(); DBIterator it = db.iterator()) {   // [HC-160]
             it.seek(bytes(startKey));
             while (it.hasNext()) {
                 Map.Entry<byte[], byte[]> entry = it.next();
@@ -593,21 +697,31 @@ public class Storage implements AutoCloseable {
         }
 
         String prefix = "checkpoint:";
-        // Scan backwards to find the highest checkpoint key
-        try (DBIterator it = db.iterator()) {
-            it.seek(bytes(prefix + "~")); // past all checkpoint keys
-            if (it.hasPrev()) {
-                Map.Entry<byte[], byte[]> entry = it.prev();
+        // [HC-160] the HIGHEST height, compared as a number: the keys are not zero-padded, and the
+        // previous backwards scan returned the lexicographically last key (checkpoint:99 before
+        // checkpoint:100)
+        long bestHeight = -1;
+        com.hybrid.blockchain.Checkpoint best = null;
+        try (IterationGuard guard = new IterationGuard(); DBIterator it = db.iterator()) {
+            it.seek(bytes(prefix));
+            while (it.hasNext()) {
+                Map.Entry<byte[], byte[]> entry = it.next();
                 String k = asString(entry.getKey());
-                if (k.startsWith(prefix)) {
-                    try {
-                        byte[] decrypted = decrypt(entry.getValue(), k);
-                        return mapper.readValue(decrypted, com.hybrid.blockchain.Checkpoint.class);
-                    } catch (Exception e) { /* corrupted */ }
+                if (!k.startsWith(prefix)) break;
+                long h;
+                try { h = Long.parseLong(k.substring(prefix.length())); } catch (NumberFormatException e) { continue; }
+                if (h <= bestHeight) continue;
+                try {
+                    best = mapper.readValue(decrypt(entry.getValue(), k), com.hybrid.blockchain.Checkpoint.class);
+                    bestHeight = h;
+                } catch (Exception e) {
+                    log.warn("[STORAGE] unreadable checkpoint {}: {}", k, e.getMessage());
                 }
             }
-        } catch (Exception ignored) {}
-        return null;
+        } catch (Exception e) {
+            log.warn("[STORAGE] checkpoint scan failed: {}", e.getMessage());
+        }
+        return best;
     }
 
     /**

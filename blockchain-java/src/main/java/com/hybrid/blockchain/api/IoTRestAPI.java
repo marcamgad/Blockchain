@@ -706,8 +706,13 @@ public class IoTRestAPI {
         int pageSize = Math.max(1, Math.min(MAX_PAGE, limit));
         blockchainLock.readLock().lock();
         try {
-            var txs = blockchain.getStorage().getAddressTransactions(address, pageSize, cursor);
-            return ResponseEntity.ok(txs);
+            // [HC-158] the body stays the list of txids; the next page's cursor is a header
+            com.hybrid.blockchain.Storage.AddressPage page =
+                    blockchain.getStorage().getAddressTransactionPage(address, pageSize, cursor);
+            if (page == null) return ResponseEntity.ok(java.util.List.of());
+            ResponseEntity.BodyBuilder ok = ResponseEntity.ok();
+            if (page.nextCursor != null) ok.header("X-Next-Cursor", page.nextCursor);
+            return ok.body(page.txids);
         } catch (Exception e) {
             return ResponseEntity.status(500).body(Map.of("error", e.getMessage()));
         } finally {
