@@ -114,9 +114,17 @@ public class Storage implements AutoCloseable {
     public void commitBatch() throws IOException {
         WriteBatch b = batch.get();
         if (b == null) return;
+        Map<String, Object> written = batchValues.get();
         try {
             try {
                 guarded(() -> { db.write(b, new WriteOptions().sync(true)); return null; });
+                // [HC-159] the batch is on disk: only now do other threads see its values
+                if (written != null) {
+                    for (Map.Entry<String, Object> e : written.entrySet()) {
+                        if (e.getValue() == DELETED) cache.remove(e.getKey());
+                        else cache.put(e.getKey(), e.getValue());
+                    }
+                }
             } catch (IOException | RuntimeException e) {
                 throw e;
             } catch (Exception e) {
@@ -251,9 +259,11 @@ public class Storage implements AutoCloseable {
         ensureOpen();
         if (key == null) return;
         try {
-            cache.put(key, value);
+            // [HC-159] inside an open batch the value is visible to this thread only, and reaches the
+            // shared cache when the batch commits: other threads used to read uncommitted values
             Map<String, Object> pending = batchValues.get();
             if (pending != null) pending.put(key, value);
+            else cache.put(key, value);
             byte[] json = mapper.writeValueAsBytes(value);
             byte[] encrypted = encrypt(json, secureKey(key));
             dbPut(key, bytes(secureKey(key)), encrypted, null);
@@ -268,11 +278,11 @@ public class Storage implements AutoCloseable {
         Map<String, Object> pending = batchValues.get();
         if (pending != null && pending.containsKey(key)) {
             Object v = pending.get(key);
-            return v == DELETED ? null : clazz.cast(v);
+            return v == DELETED ? null : sameType(v, clazz);
         }
-        if (cache.containsKey(key)) {
-            return clazz.cast(cache.get(key));
-        }
+        // [HC-159] one lookup: containsKey then get raced with an eviction (null for a key on disk)
+        Object cached = cache.get(key);
+        if (cached != null) return sameType(cached, clazz);
         try {
             String sk = secureKey(key);
             if (sk == null) return null;
@@ -287,12 +297,27 @@ public class Storage implements AutoCloseable {
         }
     }
 
+    /**
+     * [HC-159] A cached value has the type it was stored with (a Long, a Block); the disk path
+     * returns what Jackson decodes for {@code clazz} (an Integer for a small number). Callers saw
+     * different types on a cache hit and a miss; a cached value of another type is converted the
+     * way the disk path would decode it.
+     */
+    private <T> T sameType(Object v, Class<T> clazz) {
+        if (v == null || clazz.isInstance(v) && (clazz != Object.class || !(v instanceof Number))) return clazz.cast(v);
+        try {
+            return mapper.readValue(mapper.writeValueAsBytes(v), clazz);   // exactly what a disk read decodes
+        } catch (java.io.IOException e) {
+            throw new IllegalStateException("cached value of " + v.getClass() + " is not a " + clazz, e);
+        }
+    }
+
     public void del(String key) {
         ensureOpen();
         if (key == null) return;
-        cache.remove(key);
         Map<String, Object> pending = batchValues.get();
-        if (pending != null) pending.put(key, DELETED);
+        if (pending != null) pending.put(key, DELETED);   // [HC-159] the shared cache changes at commit
+        else cache.remove(key);
         String sk = secureKey(key);
         if (sk != null) {
             dbDelete(key, bytes(sk));
