@@ -108,6 +108,13 @@ public class Blockchain {
     public long getNonce(String address) { return state.getNonce(address); }
 
     public void init() throws Exception {
+        initChain();
+        // [HC-127] consensus learns the height this node starts at (its watermarks follow it)
+        if (consensus instanceof com.hybrid.blockchain.consensus.PBFTConsensus && !chain.isEmpty())
+            ((com.hybrid.blockchain.consensus.PBFTConsensus) consensus).recordCommittedHeight(getLatestBlock().getIndex());
+    }
+
+    private void initChain() throws Exception {
         lock.writeLock().lock();
         try {
             Object snapHeightObj = storage.getMeta("lastSnapshotHeight");

@@ -551,6 +551,7 @@ public class PBFTConsensus implements Consensus {
     /** Adds a PREPARE vote from a validator. */
     public void addPrepareVote(long seq, String blockHash, String validatorId, byte[] signature) {
         ensureKnownValidator(validatorId);
+        if (!seqInWindow(seq)) { log.debug("[PBFT] PREPARE for seq {} outside the window", seq); return; }   // [HC-127]
 
         // [FEATURE B1] Warn on high threat score
         if (com.hybrid.blockchain.ai.PredictiveThreatScorer.getInstance().predictThreatScore(validatorId) > 0.5) {
@@ -593,6 +594,7 @@ public class PBFTConsensus implements Consensus {
     /** Adds a COMMIT vote from a validator. */
     public void addCommitVote(long seq, String blockHash, String validatorId, byte[] signature) {
         ensureKnownValidator(validatorId);
+        if (!seqInWindow(seq)) { log.debug("[PBFT] COMMIT for seq {} outside the window", seq); return; }   // [HC-127]
 
         // [FEATURE B1] Warn on high threat score
         if (com.hybrid.blockchain.ai.PredictiveThreatScorer.getInstance().predictThreatScore(validatorId) > 0.5) {
@@ -688,9 +690,54 @@ public class PBFTConsensus implements Consensus {
      * @param seq        its sequence (index) number
      * @param proposerId the validator that proposed the block
      */
+    // ── [HC-127] watermarks ──────────────────────────────────────────────────
+    // Every consensus map accepted any height or view and was never pruned: one validator signing
+    // votes for millions of future heights or views filled memory, and every block left its votes
+    // behind for the life of the process. Votes, proposals and view changes are now accepted only
+    // inside a window around the committed height and the current view, and each commit prunes
+    // what fell below it. SEQ_KEEP heights below the committed one are kept, so a conflicting
+    // vote at a recent height is still detected as equivocation.
+    static final long SEQ_KEEP = 100;
+    static final long SEQ_HIGH_WATERMARK = 256;
+    static final long VIEW_HIGH_WATERMARK = 1024;
+
+    /** committed height -> block hash, to prune {@link #committedBlocks} by height */
+    private final Map<Long, String> committedBySeq = new ConcurrentHashMap<>();
+
+    /** [HC-127] Whether consensus messages for height {@code seq} are kept. */
+    boolean seqInWindow(long seq) {
+        long c = lastCommittedSeq;
+        return seq > c - SEQ_KEEP && seq <= c + SEQ_HIGH_WATERMARK;
+    }
+
+    /** [HC-127] Whether a VIEW_CHANGE or NEW_VIEW for {@code view} is kept. */
+    boolean viewInWindow(long view) {
+        return view <= viewNumber + VIEW_HIGH_WATERMARK;
+    }
+
+    /**
+     * [HC-127] The chain's height at start-up: a restarted node is at height N, not 0, and the
+     * watermarks would otherwise refuse every vote of the current height.
+     */
+    public synchronized void recordCommittedHeight(long height) {
+        lastCommittedSeq = Math.max(lastCommittedSeq, height);
+    }
+
     public synchronized void markCommitted(String blockHash, long seq, String proposerId) {   // [HC-126]
         committedBlocks.add(blockHash);
+        committedBySeq.put(seq, blockHash);
         lastCommittedSeq = Math.max(lastCommittedSeq, seq);
+        // [HC-127] prune below the window
+        long floor = lastCommittedSeq - SEQ_KEEP;
+        messageLog.keySet().removeIf(s -> s <= floor);
+        pendingBlocks.keySet().removeIf(s -> s <= lastCommittedSeq);
+        justifiedHashes.keySet().removeIf(s -> s <= lastCommittedSeq);
+        committedBySeq.entrySet().removeIf(e -> {
+            if (e.getKey() > floor) return false;
+            committedBlocks.remove(e.getValue());
+            return true;
+        });
+        acceptedNewViews.removeIf(v -> v < viewNumber);
         // [HC-130] VIEW_CHANGEs cast before this commit are stale
         long committed = lastCommittedSeq;
         viewChangeLog.values().forEach(m -> m.values().removeIf(v -> v.sequenceNumber < committed));
@@ -864,6 +911,7 @@ public class PBFTConsensus implements Consensus {
                     newView, validatorId, msg.sequenceNumber, lastCommittedSeq);
             return;
         }
+        if (!viewInWindow(newView)) return;   // [HC-127]
         viewChangeLog.computeIfAbsent(newView, k -> new ConcurrentHashMap<>())
                      .put(validatorId, msg);
         log.info("[PBFT] VIEW_CHANGE for view {} from {}", newView, validatorId);
@@ -1138,6 +1186,7 @@ public class PBFTConsensus implements Consensus {
             vc.prepared = null;
         }
         if (vc.lastSeq < lastCommittedSeq) return;   // [HC-130] stale, see recordViewChangeVote
+        if (!viewInWindow(vc.newView)) return;   // [HC-127]
         viewChangeProofs.computeIfAbsent(vc.newView, k -> new ConcurrentHashMap<>()).put(vc.validatorId, vc);
         PBFTMessage vote = new PBFTMessage(Phase.VIEW_CHANGE, vc.newView, vc.lastSeq,
                 viewChangeDigest(vc.lastSeq, vc.prepared), vc.validatorId);
@@ -1226,6 +1275,7 @@ public class PBFTConsensus implements Consensus {
         if (nv.newView < viewNumber)
             throw new SecurityException("Stale NEW_VIEW for view " + nv.newView);
         if (acceptedNewViews.contains(nv.newView)) return null;   // duplicate delivery (gossip)
+        if (!viewInWindow(nv.newView)) throw new SecurityException("NEW_VIEW for view " + nv.newView + " beyond the window");   // [HC-127]
         Map<String, ViewChangeProof> distinct = new HashMap<>();
         for (ViewChangeProof vc : nv.viewChanges) {
             if (vc == null || vc.newView != nv.newView || distinct.containsKey(vc.validatorId)) continue;
@@ -1303,7 +1353,7 @@ public class PBFTConsensus implements Consensus {
     public void        clearSlashedValidator(String id) { slashedValidators.remove(id); }
     public int         getSlashCount(String id) { return slashedValidators.contains(id) ? 1 : 0; }
 
-    public void setPendingBlock(long seq, Block b)  { pendingBlocks.put(seq, b); }
+    public void setPendingBlock(long seq, Block b)  { if (seqInWindow(seq)) pendingBlocks.put(seq, b); }   // [HC-127]
     public Block getPendingBlock(long seq)           { return pendingBlocks.get(seq); }
     public Block removePendingBlock(long seq)        { return pendingBlocks.remove(seq); }
 
