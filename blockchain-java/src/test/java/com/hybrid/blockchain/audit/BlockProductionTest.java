@@ -61,8 +61,10 @@ class BlockProductionTest {
             bad.setSignature(Crypto.sign(bad.signingDigest(), LedgerPoCFixture.VALIDATORS[0].getPrivateKey()));
             f.consensus.markCommitted(bad.getHash(), bad.getIndex(), v0);
             Block badFinal = bad;
+            // [HC-144] under PBFT the applied tip is final: the competitor is refused before any
+            // revert (it used to be reverted to, then rejected for its state root, then restored)
             org.assertj.core.api.Assertions.assertThatThrownBy(() -> f.chain.applyBlock(badFinal))
-                    .hasMessageContaining("Invalid state root");
+                    .hasMessageContaining("Conflicting block at a final height");
             assertThat(f.chain.getLatestBlock().getHash()).isEqualTo(good.getHash());
             assertThat(f.chain.getState().calculateStateRoot()).isEqualTo(rootBefore);
         }

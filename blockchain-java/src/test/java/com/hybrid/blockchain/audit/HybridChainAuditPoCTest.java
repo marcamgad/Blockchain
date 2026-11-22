@@ -740,14 +740,17 @@ public class HybridChainAuditPoCTest {
             long expectedBaseFee = f.chain.getFeeMarket().calculateNextBaseFee(baseFeeAtParent, 1,
                     com.hybrid.blockchain.Config.TARGET_GAS_PER_BLOCK);
             f.commitAndApply(low);
-            f.commitAndApply(high);                    // same height, higher hash -> handleFork -> revertTip
+            // same height, higher hash. [HC-144] under PBFT the applied block is final: the competitor
+            // is refused (it used to go through handleFork -> revertTip) and the counters stay those
+            // of the canonical chain.
+            try { f.commitAndApply(high); } catch (com.hybrid.blockchain.BlockValidationException expected) { }
             System.out.printf("[HC-022] baseFee parent=%d, after fork on this node=%d, on a node that never forked=%d%n",
                     baseFeeAtParent, f.chain.getCurrentBaseFee(), expectedBaseFee);
             long stateSupply = LedgerPoCFixture.totalSupply(f.chain);
             System.out.printf("[HC-022] tip=%s (expected %s) totalMinted=%d stateSupply=%d nextReward=%d%n",
-                    f.chain.getLatestBlock().getHash(), high.getHash(), f.chain.getTotalMinted(), stateSupply,
+                    f.chain.getLatestBlock().getHash(), low.getHash(), f.chain.getTotalMinted(), stateSupply,
                     f.scheduledReward());
-            assertThat(f.chain.getLatestBlock().getHash()).isEqualTo(high.getHash());
+            assertThat(f.chain.getLatestBlock().getHash()).isEqualTo(low.getHash());
             assertThat(f.chain.getTotalMinted()).as("HC-022: totalMinted still counts the reverted block's MINT; "
                     + "this node's next scheduled reward differs from a node that never saw the fork")
                     .isEqualTo(stateSupply);
@@ -777,8 +780,9 @@ public class HybridChainAuditPoCTest {
             long expected = f.chain.getFeeMarket().calculateNextBaseFee(parent, n,
                     com.hybrid.blockchain.Config.TARGET_GAS_PER_BLOCK);
             f.commitAndApply(low);
-            f.commitAndApply(high);
-            assertThat(f.chain.getLatestBlock().getHash()).isEqualTo(high.getHash());
+            // [HC-144] the competitor is refused under PBFT finality (see HC-022)
+            try { f.commitAndApply(high); } catch (com.hybrid.blockchain.BlockValidationException refused) { }
+            assertThat(f.chain.getLatestBlock().getHash()).isEqualTo(low.getHash());
             System.out.printf("[HC-022b] baseFee parent=%d forkedNode=%d nonForkedNode=%d%n",
                     parent, f.chain.getCurrentBaseFee(), expected);
             assertThat(f.chain.getCurrentBaseFee()).as("HC-022b: baseFee advanced twice across the fork; "

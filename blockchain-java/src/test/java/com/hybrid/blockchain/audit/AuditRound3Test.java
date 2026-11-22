@@ -361,4 +361,32 @@ class AuditRound3Test {
             assertThat(f.chain.getState().getTokenBalance("hb" + "11".repeat(20), "T146")).isEqualTo(1_049);
         }
     }
+
+    /**
+     * [HC-144] Under PBFT a committed block is final: a second certified block at the same height
+     * (a safety failure) must not replace it, whatever its hash.
+     */
+    @Test
+    void hc144_aFinalBlockIsNeverReplaced() throws Exception {
+        try (LedgerPoCFixture f = new LedgerPoCFixture()) {
+            String to = LedgerPoCFixture.VALIDATORS[0].getAddress();
+            f.commitAndApply(f.build(List.of(LedgerPoCFixture.mint(to, f.scheduledReward())), 0));
+            long ts = f.chain.getLatestBlock().getTimestamp();
+            long r = f.scheduledReward();
+            Block a = LedgerPoCFixture.build(f.chain, List.of(LedgerPoCFixture.mint(to, r)), 0, ts + 1);
+            Block b = LedgerPoCFixture.build(f.chain, List.of(LedgerPoCFixture.mint(to, r)), 0, ts + 2);
+            Block low = a.getHash().compareTo(b.getHash()) < 0 ? a : b;
+            Block high = low == a ? b : a;
+            f.commitAndApply(low);
+            long minted = f.chain.getTotalMinted();
+            long baseFee = f.chain.getCurrentBaseFee();
+
+            Throwable t = catchThrowable(() -> f.commitAndApply(high));
+            assertThat(t).as("a conflicting certified block is reported, not adopted").isNotNull();
+            assertThat(f.chain.getLatestBlock().getHash()).isEqualTo(low.getHash());
+            assertThat(f.chain.getTotalMinted()).isEqualTo(minted);
+            assertThat(f.chain.getCurrentBaseFee()).isEqualTo(baseFee);
+        }
+    }
+
 }

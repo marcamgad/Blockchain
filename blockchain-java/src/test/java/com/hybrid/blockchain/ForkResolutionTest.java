@@ -34,6 +34,9 @@ public class ForkResolutionTest {
         validators.put("ValidatorA", new byte[33]);
         validators.put("ValidatorB", new byte[33]);
         
+        // [HC-144] fork choice applies only to engines without finality (PBFT never replaces an
+        // applied block); this suite tests that choice, so the mock says so explicitly
+        when(consensus.hasFinality()).thenReturn(false);
         when(consensus.isValidator(any())).thenReturn(true);
         java.util.List<Validator> mockValidators = new java.util.ArrayList<>();
         mockValidators.add(new Validator("ValidatorA", new byte[33]));
@@ -160,5 +163,33 @@ public class ForkResolutionTest {
         // Apply Loser second - should be ignored
         blockchain.applyBlock(blockLow);
         assertThat(blockchain.getLatestBlock().getHash()).isEqualTo(blockHigh.getHash());
+    }
+
+    /** [HC-021] Without finality, a winning-hash competitor that fails full validation leaves the tip in place. */
+    @Test
+    void invalidWinningCandidateRestoresTip() throws Exception {
+        Block precursor = blockchain.getLatestBlock();
+        AccountState sim = blockchain.getState().cloneState();
+        sim.setBlockHeight(2);
+        Block good = new Block(2, precursor.getTimestamp() + 1, new ArrayList<>(), precursor.getHash(), blockchain.getDifficulty(),
+                sim.calculateStateRoot());
+        good.setValidatorId("ValidatorA");
+        good.setSignature(new byte[64]);
+        blockchain.applyBlock(good);
+        String rootBefore = blockchain.getState().calculateStateRoot();
+
+        Block bad = new Block(2, precursor.getTimestamp() + 2, new ArrayList<>(), precursor.getHash(), blockchain.getDifficulty(),
+                "ab".repeat(32));   // wrong state root
+        bad.setValidatorId("ValidatorB");
+        bad.setSignature(new byte[64]);
+        while (bad.getHash().compareTo(good.getHash()) <= 0) {
+            bad.nonce++;
+            bad.setHash(bad.calculateHash());
+        }
+        Block badFinal = bad;
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> blockchain.applyBlock(badFinal))
+                .hasMessageContaining("Invalid state root");
+        assertThat(blockchain.getLatestBlock().getHash()).isEqualTo(good.getHash());
+        assertThat(blockchain.getState().calculateStateRoot()).isEqualTo(rootBefore);
     }
 }

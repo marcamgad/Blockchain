@@ -455,6 +455,12 @@ public class PBFTConsensus implements Consensus {
         return descriptor;
     }
 
+    /** [HC-144] A committed block is final: it is never replaced by fork choice. */
+    @Override
+    public boolean hasFinality() {
+        return true;
+    }
+
     @Override
     public List<Validator> getValidators() {
         List<Validator> list = new ArrayList<>();

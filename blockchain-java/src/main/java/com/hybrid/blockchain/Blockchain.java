@@ -857,26 +857,25 @@ public class Blockchain {
         Block tip = getLatestBlock();
         if (block.getHash().equals(tip.getHash())) return;
 
+        // [HC-144] Under a final consensus (PBFT) the tip carries a commit certificate: a second
+        // block at its height is never adopted. Replacing it reorganised final blocks (a safety
+        // failure became a silent reorg) and revertTip is partial (token registry, receipts and
+        // transaction indexes are not reverted). Report it and keep the tip.
+        if (consensus.hasFinality()) {
+            checkForkCandidate(block, tip);   // an unauthenticated block is an ordinary rejection
+            log.error("[SAFETY] Conflicting block {} at final height {} (tip {}, proposer {}): refused; "
+                    + "two blocks at one height means more than f validators equivocated",
+                    block.getHash(), block.getIndex(), tip.getHash(), block.getValidatorId());
+            throw new BlockValidationException("Conflicting block at a final height", block.getHash(), block.getIndex());
+        }
+
         // FIX 7: Use lexicographic comparison of block hashes for deterministic fork resolution.
         // Block-hash comparison is stake-neutral and manipulation-resistant: a validator cannot
         // predict or control its block hash without changing block content (txMerkleRoot,
         // stateRoot, timestamp), all of which are committed in the hash. Validator-ID hashing
         // (the previous approach) was biased toward specific validator identities.
         if (block.getHash().compareTo(tip.getHash()) > 0) {
-            // [HC-021] Check the competitor BEFORE touching the tip. Previously the tip was reverted
-            // first and the competitor validated afterwards, so any block carrying a large hash
-            // string (even unsigned, from an unknown validator) undid the committed tip.
-            if (!block.getHash().equals(block.calculateHash()))
-                throw new BlockValidationException("Fork candidate hash mismatch", block.getHash(), block.getIndex());
-            if (!tip.getPrevHash().equals(block.getPrevHash()))
-                throw new BlockValidationException("Fork candidate does not share the tip's parent", block.getHash(), block.getIndex());
-            if (block.getValidatorId() == null || !consensus.isValidator(block.getValidatorId()))
-                throw new BlockValidationException("Fork candidate from unknown validator", block.getHash(), block.getIndex());
-            Validator proposer = consensus.getValidators().stream()
-                    .filter(v -> v.getId().equals(block.getValidatorId())).findFirst()
-                    .orElseThrow(() -> new BlockValidationException("Fork candidate validator not found", block.getHash(), block.getIndex()));
-            if (block.getSignature() == null || !consensus.verifyBlock(block, proposer))
-                throw new BlockValidationException("Fork candidate signature invalid", block.getHash(), block.getIndex());
+            checkForkCandidate(block, tip);
 
             log.info("[FORK] Block {} wins fork at height {} (lexicographically higher hash)", block.getHash(), block.getIndex());
             // Capture losing tip transactions BEFORE reverting, so we can return them to mempool
@@ -899,6 +898,25 @@ public class Blockchain {
         } else {
             log.debug("[FORK] Ignored competing block {} (lower hash than current tip)", block.getHash());
         }
+    }
+
+    /**
+     * [HC-021] Checks a same-height competitor BEFORE the tip is touched. Previously the tip was
+     * reverted first and the competitor validated afterwards, so any block carrying a large hash
+     * string (even unsigned, from an unknown validator) undid the committed tip.
+     */
+    private void checkForkCandidate(Block block, Block tip) throws Exception {
+        if (!block.getHash().equals(block.calculateHash()))
+            throw new BlockValidationException("Fork candidate hash mismatch", block.getHash(), block.getIndex());
+        if (!tip.getPrevHash().equals(block.getPrevHash()))
+            throw new BlockValidationException("Fork candidate does not share the tip's parent", block.getHash(), block.getIndex());
+        if (block.getValidatorId() == null || !consensus.isValidator(block.getValidatorId()))
+            throw new BlockValidationException("Fork candidate from unknown validator", block.getHash(), block.getIndex());
+        Validator proposer = consensus.getValidators().stream()
+                .filter(v -> v.getId().equals(block.getValidatorId())).findFirst()
+                .orElseThrow(() -> new BlockValidationException("Fork candidate validator not found", block.getHash(), block.getIndex()));
+        if (block.getSignature() == null || !consensus.verifyBlock(block, proposer))
+            throw new BlockValidationException("Fork candidate signature invalid", block.getHash(), block.getIndex());
     }
 
     private void revertTip() throws Exception {

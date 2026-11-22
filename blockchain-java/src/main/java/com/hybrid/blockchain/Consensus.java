@@ -15,6 +15,13 @@ public interface Consensus {
     default boolean verifyProposerSignature(Block block, Validator validator) throws Exception {
         return verifyBlock(block, validator);
     }
+    /**
+     * [HC-144] True when an applied block is final (PBFT: applied only with a commit certificate).
+     * A second block at an applied height is then a safety failure, never a fork to resolve.
+     */
+    default boolean hasFinality() {
+        return false;
+    }
     List<Validator> getValidators();
     void addValidator(String id, byte[] publicKey);
     java.util.Set<String> getSlashedValidators();
