@@ -261,6 +261,7 @@ public class MerklePatriciaTrie {
             int match = commonPrefix(ext.path, path);
 
             if (match == ext.path.length) {
+                ext.memo = null;   // [HC-166] mutated: its hash and its ancestors' are stale
                 ext.child = insert(ext.child, slice(path, match, path.length), value);
                 return ext;
             }
@@ -283,6 +284,7 @@ public class MerklePatriciaTrie {
 
         if (node instanceof BranchNode) {
             BranchNode branch = (BranchNode) node;
+            branch.memo = null;   // [HC-166]
             if (path.length == 0) {
                 branch.value = value;
             } else {
@@ -332,6 +334,7 @@ public class MerklePatriciaTrie {
         if (node instanceof ExtensionNode) {
             ExtensionNode ext = (ExtensionNode) node;
             if (startsWith(path, ext.path)) {
+                ext.memo = null;   // [HC-166]
                 ext.child = remove(ext.child, slice(path, ext.path.length, path.length));
                 if (ext.child == null) return null;
                 if (ext.child instanceof LeafNode) {
@@ -349,6 +352,7 @@ public class MerklePatriciaTrie {
 
         if (node instanceof BranchNode) {
             BranchNode branch = (BranchNode) node;
+            branch.memo = null;   // [HC-166]
             if (path.length == 0) {
                 branch.value = null;
             } else {
@@ -438,9 +442,28 @@ public class MerklePatriciaTrie {
         byte[] hash();
     }
 
+    /**
+     * [HC-166] Node hashes are memoised. Every root, proof and account encoding used to re-serialise
+     * and re-hash whole subtrees (nothing was cached), so a root cost O(trie) after any write.
+     * insert/remove clear the memo of every node they mutate, which is exactly the path from the
+     * root to the change; a root after k writes now costs O(k * depth) node hashes.
+     */
+    private static final java.util.concurrent.atomic.AtomicLong NODE_HASHES = new java.util.concurrent.atomic.AtomicLong();
+
+    /** Node hashes computed so far (memo misses), for tests. */
+    static long nodeHashCount() {
+        return NODE_HASHES.get();
+    }
+
+    private static byte[] nodeHash(byte[] serialized) {
+        NODE_HASHES.incrementAndGet();
+        return serialized.length >= 32 ? Crypto.hash(serialized) : serialized;
+    }
+
     static class LeafNode implements Node {
         byte[] path;
         byte[] value;
+        volatile byte[] memo;   // [HC-166] path and value are never changed after construction
 
         LeafNode(byte[] path, byte[] value) {
             this.path = path;
@@ -457,14 +480,16 @@ public class MerklePatriciaTrie {
         }
 
         public byte[] hash() {
-            byte[] s = serialize();
-            return s.length >= 32 ? Crypto.hash(s) : s;
+            byte[] m = memo;
+            if (m == null) memo = m = nodeHash(serialize());
+            return m.clone();
         }
     }
 
     static class ExtensionNode implements Node {
         byte[] path;
         Node child;
+        volatile byte[] memo;   // [HC-166] cleared when child changes
 
         ExtensionNode(byte[] path, Node child) {
             this.path = path;
@@ -482,14 +507,16 @@ public class MerklePatriciaTrie {
         }
 
         public byte[] hash() {
-            byte[] s = serialize();
-            return s.length >= 32 ? Crypto.hash(s) : s;
+            byte[] m = memo;
+            if (m == null) memo = m = nodeHash(serialize());
+            return m.clone();
         }
     }
 
     static class BranchNode implements Node {
         Node[] children = new Node[16];
         byte[] value;
+        volatile byte[] memo;   // [HC-166] cleared when a child or the value changes
 
         public byte[] serialize() {
             int mask = 0;
@@ -517,8 +544,9 @@ public class MerklePatriciaTrie {
         }
 
         public byte[] hash() {
-            byte[] s = serialize();
-            return s.length >= 32 ? Crypto.hash(s) : s;
+            byte[] m = memo;
+            if (m == null) memo = m = nodeHash(serialize());
+            return m.clone();
         }
     }
 
