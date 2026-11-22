@@ -121,6 +121,13 @@ public final class Config {
     public static final long VIEW_CHANGE_V2_ACTIVATION_HEIGHT = 0L;
 
     /**
+     * [HC-175] From this height the token registry (id, metadata, owner, cap, minted supply) is part
+     * of the state root once it is non-empty. It used to be node-local storage outside the root, so
+     * forks, rejected blocks, checkpoint starts and new nodes disagreed on it. 0 = every new network.
+     */
+    public static final long TOKEN_STATE_ACTIVATION_HEIGHT = 0L;
+
+    /**
      * [O-6] Protocol constant (not an environment flag: a per-node setting would change validity).
      * PRIVATE_TRANSFER moves no value, so it is rejected. Consensus rule: a chain that already
      * contains PRIVATE_TRANSFER transactions cannot be replayed by nodes with this rule.

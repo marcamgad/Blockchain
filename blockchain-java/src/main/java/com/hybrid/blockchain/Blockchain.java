@@ -71,14 +71,18 @@ public class Blockchain {
         this.consensus = consensus;
         this.hardwareManager = new HardwareManager();
         this.transactionRateLimiter = RateLimiter.Presets.transactionLimiter();
-        this.tokenRegistry = new TokenRegistry(this.storage);
+        this.tokenRegistry = new TokenRegistry();
+        this.tokenRegistry.bind(() -> this.state);   // [HC-175] reads see the committed state
         this.monitor = com.hybrid.blockchain.monitoring.BlockchainMonitor.getInstance();
         // AUDIT-FIX: FIX-8 — wire live state into mempool for nonce-gap Sybil protection
         // [HC-027] a supplier, not a reference: init/rollback/revertTip replace this.state
         this.mempool.setStateSupplier(() -> this.state);
     }
 
-    public void setTokenRegistry(TokenRegistry registry) { this.tokenRegistry = registry; }
+    public void setTokenRegistry(TokenRegistry registry) {
+        this.tokenRegistry = registry;
+        if (registry != null) registry.bind(() -> this.state);   // [HC-175]
+    }
     public TokenRegistry getTokenRegistry() { return tokenRegistry; }
     public FeeMarket getFeeMarket() { return feeMarket; }
     public com.hybrid.blockchain.api.EventBus getEventBus() { return eventBus; }
@@ -623,7 +627,7 @@ public class Blockchain {
                     throw new Exception("TOKEN_TRANSFER missing tokenId in data");
                 {
                     String tokenId = new String(tx.getData(), java.nio.charset.StandardCharsets.UTF_8).trim();
-                    if (tokenRegistry == null || !tokenRegistry.tokenExists(tokenId))
+                    if (tokenRegistry == null || !tokenRegistry.tokenExists(state, tokenId))   // [HC-175] committed state
                         throw new Exception("Insufficient " + tokenId + " balance");
                     long tokenBal = state.getTokenBalance(tx.getFrom(), tokenId);
                     if (tokenBal < tx.getAmount())
@@ -786,7 +790,7 @@ public class Blockchain {
                 {
                     String tokenId = new String(tx.getData(), java.nio.charset.StandardCharsets.UTF_8).trim();
                     if (tokenRegistry == null) throw new Exception("TokenRegistry not configured");
-                    TokenRegistry.TokenInfo info = tokenRegistry.getTokenInfo(tokenId);
+                    TokenRegistry.TokenInfo info = tokenRegistry.getTokenInfo(state, tokenId);   // [HC-175]
                     if (info == null) throw new Exception("Unknown token: " + tokenId);
                     if (!info.owner.equals(tx.getFrom()))
                         throw new Exception("Only token owner can mint: " + info.owner);
@@ -1060,7 +1064,6 @@ public class Blockchain {
             AccountState simState = state.cloneState();
             UTXOSet simUtxo = UTXOSet.fromMap(utxo.toJSON());
             simState.setBlockHeight(block.getIndex());
-            if (tokenRegistry != null) tokenRegistry.beginSimulation();
             try {
                 long totalFees = 0;
                 for (Transaction tx : sortedTxs) {
@@ -1080,7 +1083,7 @@ public class Blockchain {
                 if (!root.equals(block.getStateRoot()))
                     throw new Exception("Invalid state root: expected " + block.getStateRoot() + " got " + root);
             } finally {
-                if (tokenRegistry != null) tokenRegistry.endSimulation();
+                // [HC-175] the token registry is part of simState: nothing to discard
             }
         } finally {
             lock.writeLock().unlock();
@@ -1121,7 +1124,6 @@ public class Blockchain {
         UTXOSet utxoBackup = UTXOSet.fromMap(utxo.toJSON());
         long totalMintedBackup = totalMinted;
         pendingWrites.clear();   // [HC-024] start each block with an empty side-effect buffer
-        if (tokenRegistry != null) tokenRegistry.beginBlock();
 
         try {
         state.setBlockHeight(block.getIndex());
@@ -1216,7 +1218,6 @@ public class Blockchain {
         // state, snapshot and fee metadata of N - 1.
         storage.beginBatch();
         // [HC-024] the block is accepted: now persist its receipts/indexes/telemetry/FL effects
-        if (tokenRegistry != null) tokenRegistry.commitBlock();
         List<Runnable> writes = new ArrayList<>(pendingWrites);
         pendingWrites.clear();
         for (Runnable w : writes) {
@@ -1321,7 +1322,7 @@ public class Blockchain {
             this.utxo = utxoBackup;
             if (!chain.isEmpty() && chain.get(chain.size() - 1) == block) chain.remove(chain.size() - 1);   // [HC-089]
             pendingWrites.clear();   // [HC-024] a rejected block leaves nothing in storage
-            if (tokenRegistry != null) tokenRegistry.rollbackBlock();
+            // [HC-175] the token registry is restored with stateBackup
             this.totalMinted = totalMintedBackup;
             log.error("[BLOCKCHAIN] Block {} at height {} rejected — rolled back to pre-block state: {}",
                     block.getHash(), block.getIndex(), e.getMessage());
@@ -1497,8 +1498,6 @@ public class Blockchain {
             AccountState clonedState = state.cloneState();
             UTXOSet clonedUtxo = UTXOSet.fromMap(utxo.toJSON());
             clonedState.setBlockHeight(nextIndex);
-            // [HC-174] the token registry is simulated with the state (ended in the finally below)
-            if (tokenRegistry != null) tokenRegistry.beginSimulation();
             // Strictly monotonic: applyBlockInternal rejects timestamp <= previous, so two
             // blocks produced within the same millisecond must not share a timestamp.
             long timestamp = Math.max(System.currentTimeMillis(), prev.getTimestamp() + 1);
@@ -1562,7 +1561,6 @@ public class Blockchain {
                     // Rebuild the simulation from the transactions actually included.
                     AccountState replayState = state.cloneState();
                     UTXOSet replayUtxo = UTXOSet.fromMap(utxo.toJSON());
-                    if (tokenRegistry != null) tokenRegistry.beginSimulation();   // [HC-174] replay from scratch
                     replayState.setBlockHeight(nextIndex);
                     for (Transaction included : txsToInclude) {
                         try {
@@ -1603,7 +1601,6 @@ public class Blockchain {
             newBlock.setHash(newBlock.calculateHash());
             return newBlock;
         } finally {
-            if (tokenRegistry != null) tokenRegistry.endSimulation();   // [HC-174]
             lock.writeLock().unlock();
         }
     }
@@ -1898,14 +1895,13 @@ public class Blockchain {
                     targetState.incrementNonce(tx.getFrom());
                     if (tokenRegistry != null) {
                         Map<String, Object> metadata = MAPPER.readValue(tx.getData(), Map.class);
-                        tokenRegistry.registerToken(
+                        tokenRegistry.registerToken(targetState,   // [HC-175]
                             (String) metadata.get("tokenId"),
                             (String) metadata.get("name"),
                             (String) metadata.get("symbol"),
                             ((Number) metadata.get("decimals")).intValue(),
                             ((Number) metadata.get("maxSupply")).longValue(),
-                            tx.getFrom(),
-                            targetState != this.state
+                            tx.getFrom()
                         );
                     }
                 }
@@ -1917,7 +1913,7 @@ public class Blockchain {
                     targetState.incrementNonce(tx.getFrom());
                     if (tokenRegistry != null) {
                         String tokenId = new String(tx.getData(), java.nio.charset.StandardCharsets.UTF_8).trim();
-                        tokenRegistry.mintToken(targetState, tokenId, tx.getTo(), tx.getAmount(), targetState != this.state);
+                        tokenRegistry.mintToken(targetState, tokenId, tx.getTo(), tx.getAmount());   // [HC-175]
                     }
                 }
                 return new ExecutionResult(0, null, null, transactionEvents);
@@ -1928,7 +1924,7 @@ public class Blockchain {
                     targetState.incrementNonce(tx.getFrom());
                     if (tokenRegistry != null) {
                         String tokenId = new String(tx.getData(), java.nio.charset.StandardCharsets.UTF_8).trim();
-                        tokenRegistry.burnToken(targetState, tokenId, tx.getFrom(), tx.getAmount(), targetState != this.state);
+                        tokenRegistry.burnToken(targetState, tokenId, tx.getFrom(), tx.getAmount());   // [HC-175]
                     }
                 }
                 return new ExecutionResult(0, null, null, transactionEvents);

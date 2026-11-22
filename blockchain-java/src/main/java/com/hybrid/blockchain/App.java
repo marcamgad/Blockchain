@@ -75,7 +75,7 @@ public class App {
 
             // ── 5. Blockchain ────────────────────────────────────────────────────
             Blockchain blockchain = new Blockchain(storage, mempool, consensus);
-            TokenRegistry tokenRegistry = new TokenRegistry(storage);
+            TokenRegistry tokenRegistry = new TokenRegistry();
             blockchain.setTokenRegistry(tokenRegistry);
 
             // Monitoring & auditing

@@ -34,6 +34,12 @@ public class AccountState {
     private final java.util.concurrent.ConcurrentSkipListMap<Long, Long> sensorReadings = new java.util.concurrent.ConcurrentSkipListMap<>();
     /** [HC-097] sensor id → time of the reading held in {@link #sensorReadings} */
     private final java.util.concurrent.ConcurrentSkipListMap<Long, Long> sensorReadingTimes = new java.util.concurrent.ConcurrentSkipListMap<>();
+    /**
+     * [HC-175] The token registry: token id -> metadata and minted supply. Consensus state (it decides
+     * MINT/REGISTER validity), so it lives here: cloned, snapshotted, reverted and hashed with the
+     * rest. Entries are never mutated in place; writers store a new copy.
+     */
+    private final java.util.concurrent.ConcurrentSkipListMap<String, TokenRegistry.TokenInfo> tokens = new java.util.concurrent.ConcurrentSkipListMap<>();
 
     public String calculateRoot() {
         return HexUtils.encode(mpt.getRootHash());
@@ -169,6 +175,12 @@ public class AccountState {
         if (raw.containsKey("jailedValidators")) {
             accountState.jailedValidators.addAll((List<String>) raw.get("jailedValidators"));
         }
+        if (raw.get("tokens") instanceof Map) {   // [HC-175]
+            for (Object t : ((Map<String, Object>) raw.get("tokens")).values()) {
+                TokenRegistry.TokenInfo info = TokenRegistry.TokenInfo.fromMap((Map<String, Object>) t);
+                accountState.tokens.put(info.tokenId, info);
+            }
+        }
 
         return accountState;
     }
@@ -227,6 +239,9 @@ public class AccountState {
         Map<String, Long> times = new java.util.LinkedHashMap<>();   // [HC-097]
         for (Map.Entry<Long, Long> e : sensorReadingTimes.entrySet()) times.put(Long.toString(e.getKey()), e.getValue());
         json.put("sensorReadingTimes", times);
+        Map<String, Object> tokenJson = new java.util.LinkedHashMap<>();   // [HC-175]
+        for (TokenRegistry.TokenInfo t : tokens.values()) tokenJson.put(t.tokenId, t.toMap());
+        json.put("tokens", tokenJson);
 
         return json;
     }
@@ -523,6 +538,33 @@ public class AccountState {
         return Collections.unmodifiableSet(jailedValidators);
     }
 
+    /** [HC-175] A registered token, or null. */
+    public TokenRegistry.TokenInfo getToken(String tokenId) {
+        return tokenId == null ? null : tokens.get(tokenId);
+    }
+
+    /** [HC-175] Stores (a copy of) a token entry. */
+    public void putToken(TokenRegistry.TokenInfo info) {
+        tokens.put(info.tokenId, info.copy());
+    }
+
+    /** [HC-175] Every registered token, by id. */
+    public Map<String, TokenRegistry.TokenInfo> getTokens() {
+        return Collections.unmodifiableMap(tokens);
+    }
+
+    /** [HC-175] Canonical form of the registry for the state root: a list sorted by token id. */
+    private List<Object> tokensCanonical() {
+        List<Object> list = new ArrayList<>();
+        for (TokenRegistry.TokenInfo t : tokens.values()) list.add(t.toMap());
+        return list;
+    }
+
+    /** [HC-175] The registry joins the root only from the activation height and once non-empty. */
+    private boolean tokensInRoot() {
+        return !tokens.isEmpty() && getBlockHeight() >= Config.TOKEN_STATE_ACTIVATION_HEIGHT;
+    }
+
     public void recordNullifier(String nullifier) {
         spentNullifiers.add(nullifier);
     }
@@ -561,6 +603,9 @@ public class AccountState {
                 for (Map.Entry<Long, Long> e : sensorReadings.entrySet()) { rd.writeLong(e.getKey()); rd.writeLong(e.getValue()); }
                 rd.flush();
                 extra.add(Crypto.hash(rb.toByteArray()));
+            }
+            if (tokensInRoot()) {   // [HC-175]
+                extra.add(Crypto.hashWithDomain("HYBRIDCHAIN-TOKENS-v1", CanonicalEncoding.encode(tokensCanonical())));
             }
             byte[] combined = new byte[128 + 32 * extra.size()];
             System.arraycopy(accountRoot, 0, combined,  0, 32);
@@ -604,13 +649,17 @@ public class AccountState {
                 for (Map.Entry<Long, Long> e : sensorReadings.entrySet()) { rd.writeLong(e.getKey()); rd.writeLong(e.getValue()); }
             }
             rd.flush();
-            byte[] root = Crypto.hashWithDomain("HYBRIDCHAIN-STATE-ROOT-v2",
+            List<byte[]> parts = new ArrayList<>(List.of(
                     mpt.getRootHash(),
                     Crypto.hash(CanonicalEncoding.encode(ssiTree)),
                     Crypto.hash(CanonicalEncoding.encode(lifecycleManager.toJSON())),
                     Crypto.hash(CanonicalEncoding.encode(new ArrayList<>(new TreeSet<>(spentNullifiers)))),
                     Crypto.hash(CanonicalEncoding.encode(new ArrayList<>(new TreeSet<>(jailedValidators)))),
-                    Crypto.hash(rb.toByteArray()));
+                    Crypto.hash(rb.toByteArray())));
+            // [HC-175] the token registry, once non-empty (token-less roots are unchanged)
+            if (tokensInRoot())
+                parts.add(Crypto.hashWithDomain("HYBRIDCHAIN-TOKENS-v1", CanonicalEncoding.encode(tokensCanonical())));
+            byte[] root = Crypto.hashWithDomain("HYBRIDCHAIN-STATE-ROOT-v2", parts.toArray(new byte[0][]));
             return Crypto.bytesToHex(root);
         } catch (java.io.IOException e) {
             throw new IllegalStateException("State root calculation failed", e);
@@ -705,6 +754,11 @@ public class AccountState {
         this.ssiManager.restore(other.ssiManager);
         this.lifecycleManager.restore(other.lifecycleManager);
         this.privateDataManager.restore(other.privateDataManager);
+        // [HC-175] the delta started as a clone, so its registry is the complete new registry
+        if (other != this) {
+            this.tokens.clear();
+            for (TokenRegistry.TokenInfo t : other.tokens.values()) this.tokens.put(t.tokenId, t.copy());
+        }
 
         // Refresh MPT for all modified accounts
         for (String addr : other.state.keySet()) {

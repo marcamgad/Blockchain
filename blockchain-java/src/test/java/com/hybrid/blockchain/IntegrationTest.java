@@ -41,7 +41,7 @@ public class IntegrationTest {
         byte[] key = HexUtils.decode(System.getProperty("STORAGE_AES_KEY"));
         Storage storage = new Storage(dbPath, key);
         Blockchain blockchain = new Blockchain(storage, new Mempool(), new PoAConsensus(new java.util.ArrayList<>()));
-        TokenRegistry tokenRegistry = new TokenRegistry(storage);
+        TokenRegistry tokenRegistry = new TokenRegistry();
         blockchain.setTokenRegistry(tokenRegistry);
         
         

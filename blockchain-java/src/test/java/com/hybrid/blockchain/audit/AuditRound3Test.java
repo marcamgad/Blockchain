@@ -425,4 +425,42 @@ class AuditRound3Test {
             assertThat(restarted.getCurrentBaseFee()).isEqualTo(baseFee);
         }
     }
+
+    /**
+     * [HC-175] The token registry is replicated state: reverting the block that registered and
+     * minted a token removes it with the rest of that block, and the registry is in the state root.
+     */
+    @Test
+    void hc175_theTokenRegistryIsStateInTheRoot() throws Exception {
+        try (LedgerPoCFixture f = new LedgerPoCFixture()) {
+            TestKeyPair a = new TestKeyPair(17501);
+            f.fund(a.getAddress());
+            long fee = Math.max(1, f.chain.getCurrentBaseFee());
+            long n = f.chain.getNonce(a.getAddress());
+            String meta = "{\"tokenId\":\"T175\",\"name\":\"t\",\"symbol\":\"T\",\"decimals\":0,\"maxSupply\":10}";
+            f.chain.addTransaction(new Transaction.Builder().type(Transaction.Type.TOKEN_REGISTER).from(a.getAddress())
+                    .to(a.getAddress()).fee(fee).nonce(++n).data(meta.getBytes(StandardCharsets.UTF_8))
+                    .sign(a.getPrivateKey(), a.getPublicKey()));
+            String rootWithoutToken = f.chain.getState().calculateStateRoot();
+            Block reg = f.propose();
+            assertThat(reg.getTransactions()).anyMatch(t -> t.getType() == Transaction.Type.TOKEN_REGISTER);
+            assertThat(f.chain.getTokenRegistry().tokenExists("T175")).isTrue();
+
+            // the registry is part of the root: the same state without the entry hashes differently
+            AccountState without = AccountState.fromMap(withoutTokens(f.chain.getState().toJSON()));
+            assertThat(without.calculateStateRoot()).isNotEqualTo(f.chain.getState().calculateStateRoot());
+            assertThat(f.chain.getState().cloneState().getToken("T175")).as("travels with clones and snapshots").isNotNull();
+
+            // a block that is reverted takes its registration with it (a losing fork branch)
+            f.chain.revertTipForTest();
+            assertThat(f.chain.getTokenRegistry().tokenExists("T175")).as("registered only in a reverted block").isFalse();
+            assertThat(f.chain.getState().calculateStateRoot()).isEqualTo(rootWithoutToken);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static java.util.Map<String, Object> withoutTokens(java.util.Map<String, Object> json) {
+        json.remove("tokens");
+        return json;
+    }
 }

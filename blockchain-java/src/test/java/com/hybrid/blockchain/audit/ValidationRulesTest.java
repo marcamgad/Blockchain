@@ -122,7 +122,7 @@ class ValidationRulesTest {
         TokenRegistry reg = f.chain.getTokenRegistry();
         assertThat(reg).isNotNull();
         rejects(signed(b(Transaction.Type.TOKEN_MINT).to("hbx").amount(1).data(utf8("NOPE")).nonce(1), alice), "Unknown token: NOPE");
-        reg.registerToken("CAP", "Capped", "CAP", 0, 10, alice.getAddress());
+        reg.registerToken(f.chain.getState(), "CAP", "Capped", "CAP", 0, 10, alice.getAddress());   // [HC-175] registry is state
         rejects(signed(b(Transaction.Type.TOKEN_MINT).to("hbx").amount(1).data(utf8("CAP")).nonce(1), poor), "Only token owner can mint");
         rejects(signed(b(Transaction.Type.TOKEN_MINT).to("hbx").amount(11).data(utf8("CAP")).nonce(1), alice), "Minting would exceed max supply");
         rejects(signed(b(Transaction.Type.TOKEN_MINT).to("hbx").amount(1).data(utf8("CAP")).nonce(0), alice), "Invalid nonce");   // [HC-121] can never be next
