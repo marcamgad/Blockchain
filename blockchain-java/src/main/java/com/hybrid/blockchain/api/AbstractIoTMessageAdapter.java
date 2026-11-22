@@ -145,8 +145,37 @@ public abstract class AbstractIoTMessageAdapter implements IoTMessageAdapter {
                 && blockchain.getState().getLifecycleManager().isDeviceOperational(deviceId);
     }
 
+    /** [HC-177] Readings held per claimed device id. */
+    static final int MAX_HELD_PER_DEVICE = 20;
+
+    /**
+     * [HC-177] Only a device this gateway has evidence for is worth waiting for: one in its
+     * lifecycle state (provisioned, not yet active here) or one whose PROVISION/ACTIVATE is pending
+     * in its mempool. Any broker publisher used to fill the global queue with 1000 readings for
+     * invented ids (a structural parse is all a held reading gets), and every real just-activated
+     * device (the HC-122 case) was then refused for two block times.
+     */
+    private boolean worthHolding(String deviceId) {
+        try {
+            if (blockchain.getState().getLifecycleManager().getDeviceRecord(deviceId) != null) return true;
+        } catch (RuntimeException notProvisioned) {
+            // getDeviceRecord throws for an unknown id: fall through to the mempool
+        }
+        String quoted = "\"" + deviceId + "\"";
+        for (Transaction t : blockchain.getMempool().toArray()) {
+            if (t.getType() == Transaction.Type.IOT_MANAGEMENT && t.getData() != null
+                    && new String(t.getData(), java.nio.charset.StandardCharsets.UTF_8).contains(quoted)) return true;
+        }
+        return false;
+    }
+
     private synchronized void hold(String deviceId, byte[] payload) {
-        if (held.size() >= MAX_HELD) {
+        if (!worthHolding(deviceId)) {
+            throw new IllegalArgumentException("Unknown device " + deviceId
+                    + ": not provisioned and no pending provisioning or activation on this gateway");
+        }
+        long sameDevice = held.stream().filter(h -> h.deviceId.equals(deviceId)).count();
+        if (held.size() >= MAX_HELD || sameDevice >= MAX_HELD_PER_DEVICE) {
             throw new RateLimitedException("Too many readings held for devices this gateway does not know yet");
         }
         held.addLast(new Held(deviceId, payload, System.currentTimeMillis() + HOLD_WINDOW_MS));

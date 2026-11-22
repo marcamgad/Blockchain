@@ -342,8 +342,17 @@ class IoTIngressPathTest {
             f.propose();
             assertThat(f.chain.getState().getLatestReading(com.hybrid.blockchain.lifecycle.SensorReadings.sensorId("dev-h"))).isEqualTo(8_500L);
 
-            // a held reading whose device never becomes known is dropped after the window
+            // [HC-177] a device the gateway has no evidence for (never provisioned, nothing pending)
+            // is refused at once: invented ids used to fill the hold queue
             org.assertj.core.api.Assertions.assertThatThrownBy(() -> gatewaySubmit(gw, "dev-never", reading("dev-never", device, "1", t)))
+                    .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("Unknown device");
+            assertThat(gw.pendingCount()).isZero();
+
+            // a held reading whose device never becomes active is dropped after the window
+            TestKeyPair stalled = new TestKeyPair(12203);
+            f.chain.addTransaction(management(f, provision("dev-p", stalled, false), f.chain.getNonce(OWNER.getAddress()) + 1));
+            f.propose();
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> gatewaySubmit(gw, "dev-p", reading("dev-p", stalled, "1", t)))
                     .isInstanceOf(com.hybrid.blockchain.api.AbstractIoTMessageAdapter.QueuedException.class);
             assertThat(gw.retryPending(System.currentTimeMillis() + com.hybrid.blockchain.api.AbstractIoTMessageAdapter.HOLD_WINDOW_MS + 1)).isZero();
             assertThat(gw.pendingCount()).isZero();
