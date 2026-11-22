@@ -256,11 +256,13 @@ public class PBFTConsensusCompleteTest {
              double repAfterSuccess = tb.getConsensus().getReputationMap().getOrDefault(leader, 100.0);
              p.triggerViewChange();
              // Manually advance view to trigger penalty calculation logic if tied to consensus state
+             // [HC-130] votes carry the committed height: a vote from before the last commit is stale
+             long lastSeq = p.getLastCommittedSeq();
              for(int i=1; i<=3; i++) {
                  long nextV = p.getViewNumber() + 1;
-                 PBFTConsensus.PBFTMessage msgChange = new PBFTConsensus.PBFTMessage(PBFTConsensus.Phase.VIEW_CHANGE, nextV, 0, "VIEW_CHANGE_PROOF", new TestKeyPair(i).getAddress());
+                 PBFTConsensus.PBFTMessage msgChange = new PBFTConsensus.PBFTMessage(PBFTConsensus.Phase.VIEW_CHANGE, nextV, lastSeq, "VIEW_CHANGE_PROOF", new TestKeyPair(i).getAddress());
                  msgChange.sign(new TestKeyPair(i).getPrivateKey());
-                 p.addViewChangeVote(nextV, 0, new TestKeyPair(i).getAddress(), msgChange.signature);
+                 p.addViewChangeVote(nextV, lastSeq, new TestKeyPair(i).getAddress(), msgChange.signature);
              }
              
              assertThat(tb.getConsensus().getReputationMap().getOrDefault(leader, 100.0)).as("Reputation should decrease after missed slot")

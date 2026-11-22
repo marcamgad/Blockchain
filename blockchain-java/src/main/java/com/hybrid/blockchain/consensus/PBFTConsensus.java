@@ -691,6 +691,12 @@ public class PBFTConsensus implements Consensus {
     public void markCommitted(String blockHash, long seq, String proposerId) {
         committedBlocks.add(blockHash);
         lastCommittedSeq = Math.max(lastCommittedSeq, seq);
+        // [HC-130] VIEW_CHANGEs cast before this commit are stale
+        long committed = lastCommittedSeq;
+        viewChangeLog.values().forEach(m -> m.values().removeIf(v -> v.sequenceNumber < committed));
+        viewChangeLog.values().removeIf(Map::isEmpty);
+        viewChangeProofs.values().forEach(m -> m.values().removeIf(v -> v.lastSeq < committed));
+        viewChangeProofs.values().removeIf(Map::isEmpty);
         justifiedHashes.remove(seq);
         consecutiveTimeouts = 0;   // [HC-083]
         if (ownVotes.keySet().removeIf(key -> Long.parseLong(key.substring(key.lastIndexOf(':') + 1)) < seq - 100)) {   // [HC-087] bounded
@@ -840,6 +846,14 @@ public class PBFTConsensus implements Consensus {
     private void recordViewChangeVote(PBFTMessage msg) {
         long newView = msg.viewNumber;
         String validatorId = msg.validatorId;
+        // [HC-130] a VIEW_CHANGE asks to replace the leader at height lastSeq + 1; once a later
+        // block is committed it is stale. Votes never expired: isolated timeouts hours apart (or
+        // replayed old votes) added up to a quorum and changed the view on a healthy chain.
+        if (msg.sequenceNumber < lastCommittedSeq) {
+            log.debug("[PBFT] stale VIEW_CHANGE for view {} from {} (lastSeq {} < committed {})",
+                    newView, validatorId, msg.sequenceNumber, lastCommittedSeq);
+            return;
+        }
         viewChangeLog.computeIfAbsent(newView, k -> new ConcurrentHashMap<>())
                      .put(validatorId, msg);
         log.info("[PBFT] VIEW_CHANGE for view {} from {}", newView, validatorId);
@@ -1081,6 +1095,7 @@ public class PBFTConsensus implements Consensus {
             log.warn("[PBFT] VIEW_CHANGE from {} carried an invalid prepared proof; ignoring the proof", vc.validatorId);
             vc.prepared = null;
         }
+        if (vc.lastSeq < lastCommittedSeq) return;   // [HC-130] stale, see recordViewChangeVote
         viewChangeProofs.computeIfAbsent(vc.newView, k -> new ConcurrentHashMap<>()).put(vc.validatorId, vc);
         PBFTMessage vote = new PBFTMessage(Phase.VIEW_CHANGE, vc.newView, vc.lastSeq,
                 viewChangeDigest(vc.lastSeq, vc.prepared), vc.validatorId);
