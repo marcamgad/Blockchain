@@ -86,3 +86,6 @@ vm-setup/
 # [O-8] local chain data and logs of the old Node.js prototype (never commit)
 data/
 *.log
+
+# [HC-184] reference books are cited in REFERENCES.md, never committed
+*.pdf
