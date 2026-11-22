@@ -346,29 +346,37 @@ public final class Config {
         return val != null ? val : def;
     }
 
+    // [HC-165] a malformed setting stops the node with a clear error. Every helper used to fall back
+    // to the default on a parse error, so NETWORK_ID=1O1 (a letter O) silently gave 101, the shared
+    // default, and NODE_ROLE=gatway silently made the node an OBSERVER.
     private static int getIntEnv(String name, int def) {
         String val = System.getProperty(name);
         if (val == null) val = System.getenv(name);
+        if (val == null || val.isBlank()) return def;
         try {
-            return val != null ? Integer.parseInt(val) : def;
+            return Integer.parseInt(val.trim());
         } catch (NumberFormatException e) {
-            return def;
+            throw new IllegalStateException("[HC-165] " + name + "=" + val + " is not an integer");
         }
     }
 
     private static boolean getBooleanEnv(String name, boolean def) {
         String val = System.getProperty(name);
         if (val == null) val = System.getenv(name);
-        if (val == null) return def;
-        return "true".equalsIgnoreCase(val) || "1".equals(val) || "yes".equalsIgnoreCase(val);
+        if (val == null || val.isBlank()) return def;
+        String v = val.trim();
+        if ("true".equalsIgnoreCase(v) || "1".equals(v) || "yes".equalsIgnoreCase(v)) return true;
+        if ("false".equalsIgnoreCase(v) || "0".equals(v) || "no".equalsIgnoreCase(v)) return false;
+        throw new IllegalStateException("[HC-165] " + name + "=" + val + " is not a boolean (true/false)");
     }
 
     private static NodeRole parseNodeRole(String val) {
-        if (val == null) return NodeRole.OBSERVER;
+        if (val == null || val.isBlank()) return NodeRole.OBSERVER;
         try {
-            return NodeRole.valueOf(val.toUpperCase());
+            return NodeRole.valueOf(val.trim().toUpperCase());
         } catch (IllegalArgumentException e) {
-            return NodeRole.OBSERVER;
+            throw new IllegalStateException("[HC-165] NODE_ROLE=" + val + " is not one of "
+                    + java.util.Arrays.toString(NodeRole.values()));
         }
     }
 
@@ -386,7 +394,15 @@ public final class Config {
             if (isDebug()) return new java.math.BigInteger("1"); // Fallback for testing
             throw new RuntimeException("NODE_PRIVATE_KEY environment variable MUST be set for secure P2P.");
         }
-        java.math.BigInteger key = new java.math.BigInteger(keyHex.trim(), 16);
+        java.math.BigInteger key;
+        try {
+            key = new java.math.BigInteger(keyHex.trim(), 16);
+        } catch (NumberFormatException e) {
+            throw new IllegalStateException("[HC-165] NODE_PRIVATE_KEY is not a hex number");
+        }
+        // [HC-165] a valid secp256k1 private key is 1 <= k < n
+        if (key.signum() <= 0 || key.compareTo(org.bouncycastle.crypto.ec.CustomNamedCurves.getByName("secp256k1").getN()) >= 0)
+            throw new IllegalStateException("[HC-165] NODE_PRIVATE_KEY is outside the secp256k1 key range");
         // [O-3] refuse keys derived from published seeds or found in the repository's history
         if (!isDebug() && com.hybrid.blockchain.security.CompromisedKeys.isCompromisedNodeKey(key))
             throw new RuntimeException("NODE_PRIVATE_KEY is a publicly known key; generate a new one with "
