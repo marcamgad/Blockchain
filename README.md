@@ -26,7 +26,7 @@ What I learned, mostly the hard way:
   - user-created tokens.
 - **Signatures:**
   - secp256k1 ECDSA;
-  - ML-DSA (Dilithium) as a second signature, required by default (`REQUIRE_QUANTUM_SIG`);
+  - ML-DSA (Dilithium) as a second signature, required for `hq` senders only: on a classical `hb` address it is bound to nothing, so it is not required there (HC-156);
   - `hq` addresses that bind both keys to the account.
 - **IoT:**
   - a device lifecycle: provision with a manufacturer attestation, activate with the device's own signature, suspend, revoke;
@@ -85,8 +85,8 @@ Raw output: [`docs/benchmarks/results/2026-11-20-Intel-R-Core-TM-i7-8565U-CPU-1-
 How to read these numbers:
 
 - **They describe one node in one process.** There is no network, no gossip and no PBFT message round. They are an upper bound for one validator, not the throughput of a network.
-- **The default network setting is stricter than the benchmark.** The benchmark runs with the test configuration (`REQUIRE_QUANTUM_SIG=false`), so each transfer carries only an ECDSA signature. The network default also requires an ML-DSA signature, which adds about 0.23 ms per verification.
-- **The pre-vote check is fast because it does not execute transactions.** That is a known weakness, not a feature (see Status).
+- **Measured before the audit fixes.** These figures are from `c3c3ea0`. Since then `hb` transactions need only ECDSA (HC-156), signatures are verified once per transaction (HC-148), and the pre-vote check executes the block (HC-140), so it is no longer as cheap as the table shows. Re-run `scripts/bench.sh` for current numbers.
+- **The ownership-proof row is out of date:** verification now uses BouncyCastle and takes about 0.35 ms on the audit host (HC-178, `OwnershipProofFastPathTest`).
 - **The block interval sets the network ceiling.** It is 60 s (`Config.TARGET_BLOCK_TIME_MS`), with at most 2,000 transactions per block, so a network commits at most about 33 transactions per second. The pipeline above is not the bottleneck.
 - **Laptop numbers vary.** Turbo boost and thermal throttling move the range by about 30 %.
 
@@ -99,7 +99,7 @@ The other benchmarks are:
 ```bash
 cd blockchain-java
 mvn -DskipTests package        # builds target/blockchain-java-1.0-SNAPSHOT.jar
-mvn verify                     # full test suite (about 760 tests, 4-5 minutes)
+mvn verify                     # full test suite (about 840 tests, 6-8 minutes)
 ```
 
 To run a local network, use the fault-injection harness. It starts 4 or 7 validators in Docker on one machine, with fresh random keys, and checks safety and liveness after each fault:
@@ -134,14 +134,14 @@ Good places to start reading:
 
 This is a single-developer research prototype. Every test result so far comes from one machine, including the Docker networks; there has been no multi-machine deployment.
 
-A full audit in November 2026 (HEAD `c3c3ea0`) found serious open problems in the core. Proof-of-concept tests reproduce them:
-- validators vote on a block before executing it, so one block that cannot be applied halts the chain;
-- an account can halt the chain with two token mints that together exceed the token's cap;
-- a block can carry an unsigned, sender-less transfer;
-- a contract transaction can move the balance of any account that has no code;
-- a contract call can increase its own gas.
+A full audit in November 2026 (HEAD `c3c3ea0`) found serious problems in the core. Proof-of-concept tests reproduced them, for example:
+- validators voted on a block before executing it, so one block that could not be applied halted the chain;
+- an account could halt the chain with two token mints that together exceeded the token's cap;
+- a block could carry an unsigned, sender-less transfer;
+- a contract transaction could move the balance of any account that had no code;
+- a contract call could increase its own gas.
 
-Until these are fixed, run HybridChain only in a lab, or between operators who trust each other. Earlier audit rounds and their fixes are in [`docs/audit/`](blockchain-java/docs/audit/).
+All Critical and High findings and the Medium ones are fixed on the branch `fix/audit-2026-11` (HC-145 and HC-148 in part; the UTXO model, HC-176, awaits a design decision), one commit per finding (`fix(HC-xxx): ...`), each with a regression test. Most consensus-rule changes take effect from genesis (activation height 0), so an existing network must restart from fresh storage. The consensus changes still need a live multi-validator run, and there has still been no multi-machine deployment: run HybridChain only in a lab, or between operators who trust each other. Earlier audit rounds and their fixes are in [`docs/audit/`](blockchain-java/docs/audit/).
 
 To report a security problem, open a GitHub issue that does not include exploit details, and ask for a private contact.
 
