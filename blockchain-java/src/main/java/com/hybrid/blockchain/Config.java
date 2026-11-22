@@ -149,6 +149,14 @@ public final class Config {
     public static final long VM_V2_ACTIVATION_HEIGHT = 0L;
 
     /**
+     * [HC-171, HC-172] From this height a contract deployment must satisfy {@link ContractCodeRules}
+     * (bytecode that decodes; WASM that parses, is deterministic, has a bounded call graph and bounded
+     * memory and tables) instead of the heuristic SmartContractAuditor, which now only advises.
+     * BYPASS_CONTRACT_AUDIT has no effect on these rules. 0 = every new network.
+     */
+    public static final long CONTRACT_RULES_V2_ACTIVATION_HEIGHT = 0L;
+
+    /**
      * [O-6] Protocol constant (not an environment flag: a per-node setting would change validity).
      * PRIVATE_TRANSFER moves no value, so it is rejected. Consensus rule: a chain that already
      * contains PRIVATE_TRANSFER transactions cannot be replayed by nodes with this rule.

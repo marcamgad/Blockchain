@@ -73,12 +73,16 @@ public class SmartContractAuditorCompleteTest {
             TestKeyPair alice = new TestKeyPair(1);
             chain.getAccountState().credit(alice.getAddress(), 1000L);
             
-            // Loop code is critical/high severity
+            // [HC-171] the audit's loop finding is advisory: an honest loop is bounded by gas and
+            // deployable. Deployment validity is ContractCodeRules: undecodable code is refused.
             byte[] loop = { (byte)OpCode.PUSH.getByte(), 0,0,0,0,0,0,0,0, (byte)OpCode.JUMP.getByte() };
-            Transaction tx = TestTransactionFactory.createContractCreation(alice, loop, 1, 1);
-            
+            assertThat(com.hybrid.blockchain.ai.SmartContractAuditor.audit(loop).getFindings()).as("still reported").isNotEmpty();
+            chain.validateTransaction(TestTransactionFactory.createContractCreation(alice, loop, 1, 1));
+
+            byte[] garbage = { (byte)OpCode.STOP.getByte(), (byte) 0x99 };
+            Transaction tx = TestTransactionFactory.createContractCreation(alice, garbage, 1, 1);
             assertThatThrownBy(() -> chain.addTransaction(tx))
-                    .hasMessageContaining("Contract rejected by AI Audit");
+                    .hasMessageContaining("Contract code rejected");
         }
     }
 }

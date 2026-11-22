@@ -16,8 +16,14 @@ class WasmMeteringTest {
             "0061736d01000000" + "010401600000" + "03020100" + "070801046d61696e0000"
             + "0a09010700" + "03400c000b" + "0b";
 
-    // (module (memory 1) (func (export "main") i32.const 1000 memory.grow drop))
+    // (module (memory 1 255) (func (export "main") i32.const 1000 memory.grow drop))
+    // [HC-172] the memory declares a maximum (255 pages): a module without one is not deployable
     private static final String GROW_1000_PAGES =
+            "0061736d01000000" + "010401600000" + "03020100" + "0505010101ff01" + "070801046d61696e0000"
+            + "0a0a010800" + "41e807" + "4000" + "1a" + "0b";
+
+    /** the same module with an unbounded memory (min 1, no maximum) */
+    static final String GROW_UNBOUNDED_MEMORY =
             "0061736d01000000" + "010401600000" + "03020100" + "0503010001" + "070801046d61696e0000"
             + "0a0a010800" + "41e807" + "4000" + "1a" + "0b";
 

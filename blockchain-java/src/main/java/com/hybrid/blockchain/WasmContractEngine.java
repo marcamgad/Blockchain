@@ -55,6 +55,14 @@ public class WasmContractEngine {
     static final long MAX_WASM_GAS = 10_000_000;
     private static final long TIMEOUT_SECONDS = 30;
 
+    /** [HC-172] Stack of the WASM thread: fixed, and ample for the bounded call depth (ContractCodeRules). */
+    static final long WASM_THREAD_STACK_BYTES = 16L * 1024 * 1024;
+
+    /** [HC-172] host-call pricing from the VM v2 height */
+    private boolean v2() {
+        return context == null || context.blockHeight >= Config.VM_V2_ACTIVATION_HEIGHT;
+    }
+
 
     private final byte[] wasmBinary;
     private final Interpreter.BlockchainContext context;
@@ -83,7 +91,17 @@ public class WasmContractEngine {
         if (!nonDet.isEmpty()) {
             throw new RevertException("[HC-098] WASM module uses non-deterministic features: " + nonDet.get(0));
         }
-        ExecutorService executor = Executors.newSingleThreadExecutor();
+        // [HC-172] the rules that bound call depth, memory and tables, checked again before running
+        if (context == null || context.blockHeight >= Config.CONTRACT_RULES_V2_ACTIVATION_HEIGHT) {
+            List<String> bad = ContractCodeRules.violations(wasmBinary);
+            if (!bad.isEmpty()) throw new RevertException("[HC-172] WASM module violates the deployment rules: " + bad.get(0));
+        }
+        // [HC-172] a fixed, explicit stack: the default thread stack differs by OS, architecture and -Xss
+        ExecutorService executor = Executors.newSingleThreadExecutor(r -> {
+            Thread t = new Thread(null, r, "wasm-exec", WASM_THREAD_STACK_BYTES);
+            t.setDaemon(true);
+            return t;
+        });
         try {
             Future<Void> future = executor.submit(() -> {
                 // Define Host Functions (Imports for the WASM module)
@@ -96,7 +114,7 @@ public class WasmContractEngine {
                     List.of(ValueType.I64),
                     List.of(ValueType.I64),
                     (Instance instance, long... params) -> {
-                        deductGas(50);
+                        deductGas(v2() ? 200 : 50);   // [HC-172] priced like SLOAD
                         long key = params[0];
                         long val = context.state.getAccountStorage(context.contractAddress).getOrDefault(key, 0L);
                         return new long[]{val};
@@ -110,7 +128,7 @@ public class WasmContractEngine {
                     List.of(ValueType.I64, ValueType.I64),
                     List.of(),
                     (Instance instance, long... params) -> {
-                        deductGas(100);
+                        deductGas(v2() ? 5000 : 100);   // [HC-172] priced like SSTORE
                         long key = params[0];
                         long val = params[1];
                         context.state.getAccountStorage(context.contractAddress).put(key, val);

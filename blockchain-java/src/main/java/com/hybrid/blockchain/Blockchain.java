@@ -499,8 +499,22 @@ public class Blockchain {
                         }
                     }
 
-                    // [SECURITY] Audit check for contract creation
-                    if (tx.getTo() == null && tx.getData() != null && tx.getData().length > 0) {
+                    // [HC-171, HC-172] precise deployment rules per code format; the heuristic audit
+                    // only advises (it refused every WASM module and every honest loop, and a
+                    // computed jump target bypassed it)
+                    if (tx.getTo() == null && getHeight() + 1 >= Config.CONTRACT_RULES_V2_ACTIVATION_HEIGHT) {
+                        java.util.List<String> bad = ContractCodeRules.violations(tx.getData());
+                        if (!bad.isEmpty())
+                            throw new Exception("Contract code rejected: " + String.join("; ", bad.subList(0, Math.min(5, bad.size()))));
+                        if (!ContractCodeRules.isWasm(tx.getData())) {
+                            com.hybrid.blockchain.ai.SmartContractAuditor.AuditResult advice =
+                                    com.hybrid.blockchain.ai.SmartContractAuditor.audit(tx.getData());
+                            if (!advice.getFindings().isEmpty())
+                                log.info("[CONTRACT] advisory audit findings (not a validity rule): {}", advice.getFindings());
+                        }
+                    }
+                    // [SECURITY] Audit check for contract creation (rule before the activation height)
+                    else if (tx.getTo() == null && tx.getData() != null && tx.getData().length > 0) {
                         if (!Config.BYPASS_CONTRACT_AUDIT) {
                             com.hybrid.blockchain.ai.SmartContractAuditor.AuditResult audit =
                                 com.hybrid.blockchain.ai.SmartContractAuditor.audit(tx.getData());
