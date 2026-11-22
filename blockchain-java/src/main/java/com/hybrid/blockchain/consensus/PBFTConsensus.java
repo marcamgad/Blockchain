@@ -152,7 +152,7 @@ public class PBFTConsensus implements Consensus {
     private static double fromScaled(long v) { return (double) v / REP_SCALE; }
 
     private final int    f;            // max faulty nodes
-    private       long   viewNumber;
+    private volatile long viewNumber;   // [HC-126] written under the monitor, read lock-free
 
     /** sequenceNumber → phase → validatorId → message */
     private final Map<Long, Map<Phase, Map<String, PBFTMessage>>> messageLog;
@@ -168,7 +168,7 @@ public class PBFTConsensus implements Consensus {
     /** Blocks that have reached quorum and been applied to the chain. */
     private final Set<String>          committedBlocks;
 
-    private long                       lastCommittedSeq = 0;
+    private volatile long              lastCommittedSeq = 0;   // [HC-126]
     private final Set<String>          slashedValidators = ConcurrentHashMap.newKeySet();
     /**
      * [O-5] Validators jailed by on-chain evidence, mirrored from the state after each block. Unlike
@@ -247,7 +247,7 @@ public class PBFTConsensus implements Consensus {
      * stalled for good (live partition scenario). Now every timeout re-arms the timer, with the
      * delay doubling per consecutive timeout (capped at 8x), and a commit resets the back-off.
      */
-    private void resetTimer() {
+    private synchronized void resetTimer() {
         if (currentTimerTask != null) currentTimerTask.cancel(false);
         // [HC-136] a node outside the validator set (gateway, observer) has no view to change: its
         // timer only produced VIEW_CHANGEs every other node rejected ("Invalid VIEW_CHANGE
@@ -688,7 +688,7 @@ public class PBFTConsensus implements Consensus {
      * @param seq        its sequence (index) number
      * @param proposerId the validator that proposed the block
      */
-    public void markCommitted(String blockHash, long seq, String proposerId) {
+    public synchronized void markCommitted(String blockHash, long seq, String proposerId) {   // [HC-126]
         committedBlocks.add(blockHash);
         lastCommittedSeq = Math.max(lastCommittedSeq, seq);
         // [HC-130] VIEW_CHANGEs cast before this commit are stale
@@ -842,8 +842,18 @@ public class PBFTConsensus implements Consensus {
         recordViewChangeVote(msg);
     }
 
-    /** Counts a VIEW_CHANGE whose signature the caller verified. */
-    private void recordViewChangeVote(PBFTMessage msg) {
+    /**
+     * Counts a VIEW_CHANGE whose signature the caller verified.
+     *
+     * <p>[HC-126] View, timer and view-change-vote transitions run under this object's monitor
+     * (recordViewChangeVote, processViewChange, triggerViewChange, markCommitted, resetTimer,
+     * adoptViewFromCertificate, acceptNewView). The timer thread and a network thread could both
+     * pass {@code viewNumber >= newView} and run processViewChange twice: double penalty, two
+     * NEW_VIEW broadcasts, two timers armed. None of these methods calls back into the chain
+     * (the evidence listener runs only from the vote methods, which are not synchronized), so the
+     * one lock order, chain lock then this monitor (markCommitted), cannot deadlock.
+     */
+    private synchronized void recordViewChangeVote(PBFTMessage msg) {
         long newView = msg.viewNumber;
         String validatorId = msg.validatorId;
         // [HC-130] a VIEW_CHANGE asks to replace the leader at height lastSeq + 1; once a later
@@ -858,11 +868,39 @@ public class PBFTConsensus implements Consensus {
                      .put(validatorId, msg);
         log.info("[PBFT] VIEW_CHANGE for view {} from {}", newView, validatorId);
 
-        if (viewChangeLog.get(newView).size() >= quorumSize())   // [HC-002]
+        if (viewChangeLog.get(newView).size() >= quorumSize()) {   // [HC-002]
             processViewChange(newView);
+            return;
+        }
+        joinHigherView();
     }
 
-    private void processViewChange(long newView) {
+    /**
+     * [HC-125] The PBFT join rule: on VIEW_CHANGEs from f + 1 distinct other validators for views
+     * above ours, at least one honest validator wants to leave our view, so vote for the smallest
+     * of those views. A node that only ever voted for its own view + 1 never moved when the others
+     * were further ahead, and the network stalled when it was needed for the quorum.
+     */
+    private void joinHigherView() {
+        if (!isLocalValidator()) return;
+        Set<String> senders = new HashSet<>();
+        long smallest = Long.MAX_VALUE;
+        for (Map.Entry<Long, Map<String, PBFTMessage>> e : viewChangeLog.entrySet()) {
+            if (e.getKey() <= viewNumber) continue;
+            for (String id : e.getValue().keySet()) {
+                if (id.equals(localValidatorId)) continue;
+                senders.add(id);
+                smallest = Math.min(smallest, e.getKey());
+            }
+        }
+        if (senders.size() < f + 1 || smallest == Long.MAX_VALUE) return;
+        Map<String, PBFTMessage> votes = viewChangeLog.get(smallest);
+        if (votes != null && votes.containsKey(localValidatorId)) return;   // already voted there
+        log.info("[PBFT] {} validators are past view {}: joining view {}", senders.size(), viewNumber, smallest);
+        castViewChange(smallest);
+    }
+
+    private synchronized void processViewChange(long newView) {
         if (viewNumber >= newView) return;
         // [E1] Penalise the leader of the view being abandoned HERE, at the 2f+1
         // quorum boundary — this is a consensus-ordered event, so every correct node
@@ -896,9 +934,13 @@ public class PBFTConsensus implements Consensus {
         return lastCommittedSeq;
     }
 
-    public void triggerViewChange() {
+    public synchronized void triggerViewChange() {
         if (!isLocalValidator()) return;   // [HC-136]
-        long nextView = viewNumber + 1;
+        castViewChange(viewNumber + 1);
+    }
+
+    /** Signs, records and broadcasts this node's VIEW_CHANGE for {@code nextView}. */
+    private synchronized void castViewChange(long nextView) {
         // [E1] NO reputation penalty here. A local timer expiry is a locally-observed
         // event (E_ℓ): correct nodes time out at different moments under partial
         // synchrony, so penalising here makes their reputation maps — and therefore
@@ -1086,7 +1128,7 @@ public class PBFTConsensus implements Consensus {
      * Records a VIEW_CHANGE received from the network. An attached prepared proof that does not
      * verify is dropped (the vote still counts); a bad signature rejects the message.
      */
-    public void addViewChange(ViewChangeProof vc) {
+    public synchronized void addViewChange(ViewChangeProof vc) {   // [HC-126]
         if (!verifyViewChangeSignature(vc))
             throw new SecurityException("Invalid VIEW_CHANGE signature from " + (vc == null ? null : vc.validatorId));
         if (vc.prepared != null && !verifyPreparedProof(vc.prepared)) {
@@ -1178,7 +1220,7 @@ public class PBFTConsensus implements Consensus {
      *         to propose a new one
      * @throws SecurityException if the NEW_VIEW is not valid
      */
-    public Block acceptNewView(NewViewProof nv) {
+    public synchronized Block acceptNewView(NewViewProof nv) {   // [HC-126]
         if (nv == null || nv.leaderId == null || nv.viewChanges == null)
             throw new SecurityException("Malformed NEW_VIEW");
         if (nv.newView < viewNumber)

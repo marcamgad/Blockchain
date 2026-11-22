@@ -40,11 +40,12 @@ class ViewChangeExpiryTest {
     @Test
     void votesCastBeforeACommitDoNotAddUp() {
         PBFTConsensus p = node();
-        vote(p, 1, 1, 0);
-        vote(p, 2, 1, 0);
+        vote(p, 1, 1, 0);   // an isolated timeout
         p.markCommitted("aa".repeat(32), 1, K[0].getAddress());   // the chain moved on
+        vote(p, 2, 1, 1);   // another isolated timeout, later
         vote(p, 3, 1, 0);   // a late (or replayed) vote from before that commit
-        assertThat(p.getViewNumber()).as("three votes, but two were stale").isZero();
+        // if the stale votes of 1 and 3 still counted, they and 2 would reach f + 1 (join), then a quorum
+        assertThat(p.getViewNumber()).as("one current vote; the others were stale").isZero();
     }
 
     @Test
