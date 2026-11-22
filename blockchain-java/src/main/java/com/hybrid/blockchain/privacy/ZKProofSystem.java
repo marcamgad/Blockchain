@@ -466,7 +466,56 @@ public class ZKProofSystem {
      * @param challenge       the challenge bytes (must match the one used at creation)
      * @return true iff the proof is valid
      */
+    // ── [HC-178] fast, cached ownership-proof verification ────────────────────
+    // The proof was verified with hand-written affine BigInteger arithmetic (a modInverse per point
+    // operation, plain double-and-add): about 17 ms per proof, 66x an ECDSA check, repeated at
+    // admission, block build, pre-vote execution and apply for every telemetry transaction. A block of
+    // proof transactions took longer to validate than the block interval. Verification now uses
+    // BouncyCastle's secp256k1 (both multiplications in one pass), successes are cached by the proof's
+    // full content, and s must be a reduced scalar (s and s + N both verified before).
+
+    private static final org.bouncycastle.asn1.x9.X9ECParameters BC_CURVE =
+            org.bouncycastle.crypto.ec.CustomNamedCurves.getByName("secp256k1");
+
+    private static final java.util.Map<String, Boolean> VERIFIED_PROOFS = java.util.Collections.synchronizedMap(
+            new java.util.LinkedHashMap<String, Boolean>(256, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(java.util.Map.Entry<String, Boolean> eldest) {
+                    return size() > 16_384;
+                }
+            });
+
     public boolean verifyOwnershipProof(String did, byte[] pubKeyBytes, byte[] proofBytes, byte[] challenge) {
+        if (did == null || pubKeyBytes == null || proofBytes == null || challenge == null || proofBytes.length < 97) return false;
+        String key = com.hybrid.blockchain.Crypto.bytesToHex(com.hybrid.blockchain.Crypto.hashWithDomain(
+                "HYBRIDCHAIN-ZK-OWNERSHIP-VERIFIED-v1", did.getBytes(StandardCharsets.UTF_8), pubKeyBytes, proofBytes, challenge));
+        if (VERIFIED_PROOFS.containsKey(key)) return true;
+        boolean ok = verifyOwnershipProofFast(did, pubKeyBytes, proofBytes, challenge);
+        if (ok) VERIFIED_PROOFS.put(key, Boolean.TRUE);
+        return ok;
+    }
+
+    private boolean verifyOwnershipProofFast(String did, byte[] pubKeyBytes, byte[] proofBytes, byte[] challenge) {
+        try {
+            byte[] RBytes = Arrays.copyOfRange(proofBytes, 0, 65);
+            BigInteger s = new BigInteger(1, Arrays.copyOfRange(proofBytes, 65, 97));
+            if (s.signum() <= 0 || s.compareTo(N) >= 0) return false;   // a reduced, non-zero scalar
+            org.bouncycastle.math.ec.ECPoint pub = BC_CURVE.getCurve().decodePoint(pubKeyBytes);
+            org.bouncycastle.math.ec.ECPoint r = BC_CURVE.getCurve().decodePoint(RBytes);
+            if (pub.isInfinity() || r.isInfinity() || !pub.isValid() || !r.isValid()) return false;
+            BigInteger e = hashToScalar(RBytes, pubKeyBytes, did.getBytes(StandardCharsets.UTF_8), challenge);
+            // s*G + e*pubKey must equal R
+            org.bouncycastle.math.ec.ECPoint lhs = org.bouncycastle.math.ec.ECAlgorithms
+                    .sumOfTwoMultiplies(BC_CURVE.getG(), s, pub, e).normalize();
+            return !lhs.isInfinity() && lhs.equals(r.normalize());
+        } catch (Exception ex) {
+            log.warn("[ZKP] OwnershipProof verification error: {}", ex.getMessage());
+            return false;
+        }
+    }
+
+    /** [HC-178] The original arithmetic, kept to check the fast path against it (tests). */
+    boolean verifyOwnershipProofReference(String did, byte[] pubKeyBytes, byte[] proofBytes, byte[] challenge) {
         try {
             if (proofBytes.length < 97) return false;
             byte[] RBytes = Arrays.copyOfRange(proofBytes, 0,  65);
