@@ -54,6 +54,25 @@ public class GossipEngine {
         return type == P2PMessage.Type.REQUEST_BLOCKS || type == P2PMessage.Type.BLOCKS_RESPONSE;
     }
 
+    /**
+     * [HC-155] Proposals and consensus votes reach every connected peer. They went to 3 random
+     * peers with score >= 30, each receiver relaying once to 3 more: with 4 validators that always
+     * reached everyone, with 7 or 20 a validator could miss a proposal or a vote (a view change),
+     * and a peer below the score threshold (HC-153) was skipped entirely. Each node still relays a
+     * message once (de-duplication), so this is a flood of O(n^2) small messages.
+     */
+    public static boolean isFlooded(P2PMessage.Type type) {
+        return type == P2PMessage.Type.CONSENSUS || type == P2PMessage.Type.BLOCK;
+    }
+
+    private List<PeerManager.PeerInfo> floodTargets(String excludePeerId) {
+        List<PeerManager.PeerInfo> all = new ArrayList<>();
+        for (PeerManager.PeerInfo p : peerManager.getAllPeers()) {
+            if (p != null && !p.getId().equals(excludePeerId)) all.add(p);
+        }
+        return all;
+    }
+
     /** [HC-106] Origin-checked delivery to the handler: no de-duplication, no relay. */
     private boolean deliverDirect(P2PMessage message) {
         // the socket reader already bounds a frame at 10 MB; a 50-block response can exceed the
@@ -110,7 +129,9 @@ public class GossipEngine {
      */
     public void relay(P2PMessage message, String excludePeerId) {
         if (peerManager == null) return;
-        List<PeerManager.PeerInfo> targets = peerManager.selectGossipPeers(fanout, excludePeerId);
+        List<PeerManager.PeerInfo> targets = isFlooded(message.getType())
+                ? floodTargets(excludePeerId)
+                : peerManager.selectGossipPeers(fanout, excludePeerId);
         for (PeerManager.PeerInfo peer : targets) {
             dispatchRelay(peer, message);
         }
