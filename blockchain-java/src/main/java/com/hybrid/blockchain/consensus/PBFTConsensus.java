@@ -48,6 +48,14 @@ public class PBFTConsensus implements Consensus {
     public interface PBFTMessenger {
         void broadcastPrepare(long sequenceNumber, String blockHash, String validatorId, byte[] signature);
         void broadcastCommit(long sequenceNumber, String blockHash, String validatorId, byte[] signature);
+        /** [HC-131] A PREPARE with the view it was signed in (receivers verify against that view). */
+        default void broadcastPrepare(long view, long sequenceNumber, String blockHash, String validatorId, byte[] signature) {
+            broadcastPrepare(sequenceNumber, blockHash, validatorId, signature);
+        }
+        /** [HC-131] A COMMIT with the view it was signed in. */
+        default void broadcastCommit(long view, long sequenceNumber, String blockHash, String validatorId, byte[] signature) {
+            broadcastCommit(sequenceNumber, blockHash, validatorId, signature);
+        }
         void broadcastViewChange(long newView, long lastSeq, String validatorId, byte[] signature);
         void broadcastNewView(long newView, List<PBFTMessage> viewChanges, List<Block> recoveredBlocks, String validatorId);
 
@@ -548,74 +556,63 @@ public class PBFTConsensus implements Consensus {
 
     // ── Vote collection ──────────────────────────────────────────────────────
 
-    /** Adds a PREPARE vote from a validator. */
+    /** Adds a PREPARE vote signed in this node's current view. */
     public void addPrepareVote(long seq, String blockHash, String validatorId, byte[] signature) {
-        ensureKnownValidator(validatorId);
-        if (!seqInWindow(seq)) { log.debug("[PBFT] PREPARE for seq {} outside the window", seq); return; }   // [HC-127]
-
-        // [FEATURE B1] Warn on high threat score
-        if (com.hybrid.blockchain.ai.PredictiveThreatScorer.getInstance().predictThreatScore(validatorId) > 0.5) {
-            log.warn("[AI-THREAT] High threat score validator {} sent PREPARE vote for seq {}", validatorId, seq);
-        }
-
-        PBFTMessage msg = new PBFTMessage(Phase.PREPARE, viewNumber, seq, blockHash, validatorId);
-        msg.signature = signature;
-        if (!msg.verify(validators.get(validatorId))) {
-            com.hybrid.blockchain.ai.PredictiveThreatScorer.getInstance().recordActivity(validatorId, -0.15, viewNumber);
-            throw new SecurityException("Invalid PREPARE signature from " + validatorId);
-        }
-
-        Map<String, PBFTMessage> phaseVotes = messageLog.computeIfAbsent(seq, k -> new ConcurrentHashMap<>())
-                .computeIfAbsent(Phase.PREPARE, k -> new ConcurrentHashMap<>());
-        PBFTMessage existing = phaseVotes.get(validatorId);
-        // [HC-087] this node never records (or reports) a conflicting vote of its own
-        if (validatorId.equals(localValidatorId) && existing != null
-                && existing.viewNumber == msg.viewNumber && !existing.blockHash.equals(blockHash)) {
-            throw new IllegalStateException("[HC-087] refusing a second PREPARE of this node at seq " + seq
-                    + " in view " + msg.viewNumber);
-        }
-        if (existing != null) {
-            com.hybrid.blockchain.ai.PredictiveThreatScorer.getInstance().recordActivity(validatorId, -0.05, viewNumber);
-        }
-
-        phaseVotes.compute(validatorId, (id, current) -> {
-                      if (existing != null && existing.viewNumber == msg.viewNumber && !existing.blockHash.equals(blockHash)) {
-                          log.error("[PBFT] SLASH: double-PREPARE from {} ({} vs {})",
-                                  id, existing.blockHash, blockHash);
-                          reportEquivocation(existing, msg);
-                          slashedValidators.add(id);
-                          updateReputation(id, REP_INVALID_BLOCK);
-                      }
-                      return msg;
-                  });
-        log.debug("[PBFT] PREPARE from {} seq={}", validatorId, seq);
+        addVote(Phase.PREPARE, viewNumber, seq, blockHash, validatorId, signature);
     }
 
-    /** Adds a COMMIT vote from a validator. */
+    /** [HC-131] Adds a PREPARE vote signed in {@code view} (the view the vote message carries). */
+    public void addPrepareVote(long view, long seq, String blockHash, String validatorId, byte[] signature) {
+        addVote(Phase.PREPARE, view, seq, blockHash, validatorId, signature);
+    }
+
+    /** Adds a COMMIT vote signed in this node's current view. */
     public void addCommitVote(long seq, String blockHash, String validatorId, byte[] signature) {
+        addVote(Phase.COMMIT, viewNumber, seq, blockHash, validatorId, signature);
+    }
+
+    /** [HC-131] Adds a COMMIT vote signed in {@code view}. */
+    public void addCommitVote(long view, long seq, String blockHash, String validatorId, byte[] signature) {
+        addVote(Phase.COMMIT, view, seq, blockHash, validatorId, signature);
+    }
+
+    /**
+     * [HC-131] A vote is verified against the view it was signed in. The received vote used to be
+     * rebuilt with the RECEIVER's view, so a valid vote from a node one view ahead or behind failed
+     * as an "invalid signature", lowered the sender's threat score, and was lost (including votes
+     * that arrive just before this node enters the view). It is now kept with its own view: quorums
+     * are counted per view (HC-102), so it counts once this node is in that view, and never mixes
+     * with another view's votes. A late vote from an older view does not replace a newer one.
+     */
+    private void addVote(Phase phase, long view, long seq, String blockHash, String validatorId, byte[] signature) {
         ensureKnownValidator(validatorId);
-        if (!seqInWindow(seq)) { log.debug("[PBFT] COMMIT for seq {} outside the window", seq); return; }   // [HC-127]
+        if (!seqInWindow(seq)) { log.debug("[PBFT] {} for seq {} outside the window", phase, seq); return; }   // [HC-127]
+        if (!viewInWindow(view)) { log.debug("[PBFT] {} for view {} outside the window", phase, view); return; }
 
         // [FEATURE B1] Warn on high threat score
         if (com.hybrid.blockchain.ai.PredictiveThreatScorer.getInstance().predictThreatScore(validatorId) > 0.5) {
-            log.warn("[AI-THREAT] High threat score validator {} sent COMMIT vote for seq {}", validatorId, seq);
+            log.warn("[AI-THREAT] High threat score validator {} sent {} vote for seq {}", validatorId, phase, seq);
         }
 
-        PBFTMessage msg = new PBFTMessage(Phase.COMMIT, viewNumber, seq, blockHash, validatorId);
+        PBFTMessage msg = new PBFTMessage(phase, view, seq, blockHash, validatorId);
         msg.signature = signature;
         if (!msg.verify(validators.get(validatorId))) {
             com.hybrid.blockchain.ai.PredictiveThreatScorer.getInstance().recordActivity(validatorId, -0.15, viewNumber);
-            throw new SecurityException("Invalid COMMIT signature from " + validatorId);
+            throw new SecurityException("Invalid " + phase + " signature from " + validatorId);
         }
 
         Map<String, PBFTMessage> phaseVotes = messageLog.computeIfAbsent(seq, k -> new ConcurrentHashMap<>())
-                .computeIfAbsent(Phase.COMMIT, k -> new ConcurrentHashMap<>());
+                .computeIfAbsent(phase, k -> new ConcurrentHashMap<>());
         PBFTMessage existing = phaseVotes.get(validatorId);
         // [HC-087] this node never records (or reports) a conflicting vote of its own
         if (validatorId.equals(localValidatorId) && existing != null
                 && existing.viewNumber == msg.viewNumber && !existing.blockHash.equals(blockHash)) {
-            throw new IllegalStateException("[HC-087] refusing a second COMMIT of this node at seq " + seq
+            throw new IllegalStateException("[HC-087] refusing a second " + phase + " of this node at seq " + seq
                     + " in view " + msg.viewNumber);
+        }
+        if (existing != null && existing.viewNumber > msg.viewNumber) {
+            log.debug("[PBFT] {} from {} for older view {} ignored (holds view {})", phase, validatorId, view, existing.viewNumber);
+            return;
         }
         if (existing != null) {
             com.hybrid.blockchain.ai.PredictiveThreatScorer.getInstance().recordActivity(validatorId, -0.05, viewNumber);
@@ -623,16 +620,15 @@ public class PBFTConsensus implements Consensus {
 
         phaseVotes.compute(validatorId, (id, current) -> {
                       if (existing != null && existing.viewNumber == msg.viewNumber && !existing.blockHash.equals(blockHash)) {
-                          log.error("[PBFT] SLASH: double-COMMIT from {} ({} vs {})",
-                                  id, existing.blockHash, blockHash);
+                          log.error("[PBFT] SLASH: double-{} from {} ({} vs {})",
+                                  phase, id, existing.blockHash, blockHash);
                           reportEquivocation(existing, msg);
                           slashedValidators.add(id);
                           updateReputation(id, REP_INVALID_BLOCK);
                       }
                       return msg;
                   });
-
-        log.debug("[PBFT] COMMIT from {} seq={}", validatorId, seq);
+        log.debug("[PBFT] {} from {} seq={} view={}", phase, validatorId, seq, view);
     }
 
 

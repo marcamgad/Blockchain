@@ -302,8 +302,8 @@ public class App {
 
                     if (!pbft.reserveOwnVote(PBFTConsensus.Phase.PREPARE, view, seq, hash)) return;   // [HC-087]
                     // Record and broadcast PREPARE
-                    pbft.addPrepareVote(seq, hash, nodeId, prepMsg.signature);
-                    pbft.getMessenger().broadcastPrepare(seq, hash, nodeId, prepMsg.signature);
+                    pbft.addPrepareVote(view, seq, hash, nodeId, prepMsg.signature);   // [HC-131] the signed view
+                    pbft.getMessenger().broadcastPrepare(view, seq, hash, nodeId, prepMsg.signature);
 
                     // Store for commit phase
                     pbft.setPendingBlock(seq, block);

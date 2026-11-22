@@ -956,7 +956,9 @@ public class PeerNode implements PBFTConsensus.PBFTMessenger {
                 if ("PREPARE".equals(msgSubtype)) {
                     long seq = ((Number) data.get("sequenceNumber")).longValue();
                     String hash = (String) data.get("blockHash");
-                    pbft.addPrepareVote(seq, hash, valId, sig);
+                    // [HC-131] verified against the view the vote was signed in
+                    long voteView = data.get("view") instanceof Number ? ((Number) data.get("view")).longValue() : view;
+                    pbft.addPrepareVote(voteView, seq, hash, valId, sig);
                     // commit the hash that reached the quorum, not the hash of this vote
                     String prepared = pbft.getQuorumHash(seq, PBFTConsensus.Phase.PREPARE);
                     if (prepared != null) {
@@ -965,7 +967,8 @@ public class PeerNode implements PBFTConsensus.PBFTMessenger {
                 } else if ("COMMIT".equals(msgSubtype)) {
                     long seq = ((Number) data.get("sequenceNumber")).longValue();
                     String hash = (String) data.get("blockHash");
-                    pbft.addCommitVote(seq, hash, valId, sig);
+                    long voteView = data.get("view") instanceof Number ? ((Number) data.get("view")).longValue() : view;   // [HC-131]
+                    pbft.addCommitVote(voteView, seq, hash, valId, sig);
                     if (pbft.hasQuorum(seq, PBFTConsensus.Phase.COMMIT)) {
                         applyBlockAtSequence(pbft, seq);
                     }
@@ -1059,8 +1062,8 @@ public class PeerNode implements PBFTConsensus.PBFTMessenger {
                 PBFTConsensus.PBFTMessage prepMsg = new PBFTConsensus.PBFTMessage(
                         PBFTConsensus.Phase.PREPARE, view, seq, hash, localAddress);
                 prepMsg.sign(privateKey);
-                pbft.addPrepareVote(seq, hash, localAddress, prepMsg.signature);
-                pbft.getMessenger().broadcastPrepare(seq, hash, localAddress, prepMsg.signature);
+                pbft.addPrepareVote(view, seq, hash, localAddress, prepMsg.signature);   // [HC-131] the signed view
+                pbft.getMessenger().broadcastPrepare(view, seq, hash, localAddress, prepMsg.signature);
 
                 String prepared = pbft.getQuorumHash(seq, PBFTConsensus.Phase.PREPARE);
                 if (prepared != null) {
@@ -1102,8 +1105,8 @@ public class PeerNode implements PBFTConsensus.PBFTMessenger {
             PBFTConsensus.PBFTMessage commitMsg = new PBFTConsensus.PBFTMessage(
                     PBFTConsensus.Phase.COMMIT, view, seq, hash, localAddress);
             commitMsg.sign(privateKey);
-            pbft.addCommitVote(seq, hash, localAddress, commitMsg.signature);
-            pbft.getMessenger().broadcastCommit(seq, hash, localAddress, commitMsg.signature);
+            pbft.addCommitVote(view, seq, hash, localAddress, commitMsg.signature);   // [HC-131]
+            pbft.getMessenger().broadcastCommit(view, seq, hash, localAddress, commitMsg.signature);
         }
     }
 
@@ -1157,7 +1160,15 @@ public class PeerNode implements PBFTConsensus.PBFTMessenger {
 
     @Override
     public void broadcastPrepare(long seq, String hash, String valId, byte[] sig) {
+        PBFTConsensus pbft = consensus instanceof PBFTConsensus ? (PBFTConsensus) consensus : null;
+        broadcastPrepare(pbft == null ? 0 : pbft.getViewNumber(), seq, hash, valId, sig);
+    }
+
+    /** [HC-131] the view travels with the vote, so receivers verify it against that view */
+    @Override
+    public void broadcastPrepare(long view, long seq, String hash, String valId, byte[] sig) {
         Map<String, Object> data = new HashMap<>();
+        data.put("view", view);
         data.put("sequenceNumber", seq);
         data.put("blockHash", hash);
         data.put("validatorId", valId);
@@ -1167,7 +1178,15 @@ public class PeerNode implements PBFTConsensus.PBFTMessenger {
 
     @Override
     public void broadcastCommit(long seq, String hash, String valId, byte[] sig) {
+        PBFTConsensus pbft = consensus instanceof PBFTConsensus ? (PBFTConsensus) consensus : null;
+        broadcastCommit(pbft == null ? 0 : pbft.getViewNumber(), seq, hash, valId, sig);
+    }
+
+    /** [HC-131] */
+    @Override
+    public void broadcastCommit(long view, long seq, String hash, String valId, byte[] sig) {
         Map<String, Object> data = new HashMap<>();
+        data.put("view", view);
         data.put("sequenceNumber", seq);
         data.put("blockHash", hash);
         data.put("validatorId", valId);
@@ -1234,8 +1253,8 @@ public class PeerNode implements PBFTConsensus.PBFTMessenger {
         PBFTConsensus.PBFTMessage prep = new PBFTConsensus.PBFTMessage(
                 PBFTConsensus.Phase.PREPARE, view, seq, block.getHash(), localAddress);
         prep.sign(privateKey);
-        pbft.addPrepareVote(seq, block.getHash(), localAddress, prep.signature);
-        pbft.getMessenger().broadcastPrepare(seq, block.getHash(), localAddress, prep.signature);
+        pbft.addPrepareVote(view, seq, block.getHash(), localAddress, prep.signature);   // [HC-131]
+        pbft.getMessenger().broadcastPrepare(view, seq, block.getHash(), localAddress, prep.signature);
         String prepared = pbft.getQuorumHash(seq, PBFTConsensus.Phase.PREPARE);
         if (prepared != null) sendCommit(pbft, seq, prepared, view);
     }
