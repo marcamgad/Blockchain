@@ -21,6 +21,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * - Signature verification
  */
 public class MultiSigManager {
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(MultiSigManager.class);
 
     private final Map<String, Wallet> wallets;
     private final Map<String, Proposal> proposals;
@@ -346,20 +347,29 @@ public class MultiSigManager {
             this.executed = false;
         }
 
+        /**
+         * [HC-180] Domain-separated and length-prefixed, with byte[] values as their bytes. The
+         * message appended each value with StringBuilder.append(Object): a byte[] payload became
+         * "[B@<identity hash>", so the owners' signatures bound nothing about what is executed (and
+         * the message differed between JVMs), and fields had no separators.
+         */
         public byte[] getSigningMessage() {
-            StringBuilder sb = new StringBuilder();
-            sb.append(proposalId);
-            sb.append(walletId);
-            sb.append(proposalType.name());
-
-            // Include data in deterministic order
+            List<byte[]> parts = new ArrayList<>();
+            parts.add(utf8(proposalId));
+            parts.add(utf8(walletId));
+            parts.add(utf8(proposalType.name()));
             List<String> keys = new ArrayList<>(data.keySet());
             Collections.sort(keys);
             for (String key : keys) {
-                sb.append(key).append("=").append(data.get(key));
+                Object v = data.get(key);
+                parts.add(utf8(key));
+                parts.add(v instanceof byte[] ? (byte[]) v : utf8(String.valueOf(v)));
             }
+            return Crypto.hashWithDomain("HYBRIDCHAIN-MULTISIG-PROPOSAL-v1", parts.toArray(new byte[0][]));
+        }
 
-            return Crypto.hash(sb.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        private static byte[] utf8(String s) {
+            return (s == null ? "" : s).getBytes(java.nio.charset.StandardCharsets.UTF_8);
         }
 
         public void addSignature(String signer, byte[] signature) {
@@ -456,10 +466,12 @@ public class MultiSigManager {
             if (proposal.getProposalType() == ProposalType.GOV) {
                 String metadata = new String(proposal.getPayload(), java.nio.charset.StandardCharsets.UTF_8);
                 if (metadata.startsWith("ADD_VALIDATOR:")) {
-                    String[] parts = metadata.split(":");
-                    if (blockchain != null && parts.length >= 3) {
-                        blockchain.getConsensus().addValidator(parts[1], com.hybrid.blockchain.HexUtils.decode(parts[2]));
-                    }
+                    // [HC-180] no longer applied: a proposal is node-local state, so this changed the
+                    // consensus membership of ONE node (another leader schedule and quorum than every
+                    // other node). The validator set is part of genesis (HC-154); changing it needs a
+                    // replicated, on-chain mechanism, which does not exist yet.
+                    log.warn("[MultiSig] ADD_VALIDATOR proposal {} not applied: validator-set changes are not "
+                            + "node-local operations", proposal.getProposalId());
                 }
                 // [HC-086] PARAMETER_CHANGE used to write Config.TARGET_BLOCK_TIME_MS here: a
                 // node-local proposal changing one node's network parameter. Parameters are final

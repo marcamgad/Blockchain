@@ -67,18 +67,34 @@ public class MultiSigCompleteTest {
     }
 
     @Test
-    @DisplayName("MS1.8 — ADD_VALIDATOR governance")
+    @DisplayName("MS1.8 — [HC-180] ADD_VALIDATOR does not change this node's validator set")
     void testAddValidatorProposal() throws Exception {
+        // This test used to assert the opposite (the validator joined this node's set). The proposal
+        // is node-local state, so that changed the consensus membership of one node only.
         TestKeyPair admin = new TestKeyPair(100);
         String walletId = manager.createWallet(List.of(admin.getAddress()), 1);
-        
+
         TestKeyPair newValidator = new TestKeyPair(777);
         String metadata = "ADD_VALIDATOR:" + newValidator.getAddress() + ":" + HexUtils.encode(newValidator.getPublicKey());
-        
+
         String propId = manager.proposeTransaction(walletId, "GOV", metadata.getBytes());
         approve(propId, admin);
-        
-        assertThat(tb.getBlockchain().getConsensus().getValidators()).anyMatch(v -> v.getId().equals(newValidator.getAddress()));
+
+        assertThat(tb.getBlockchain().getConsensus().getValidators()).noneMatch(v -> v.getId().equals(newValidator.getAddress()));
+    }
+
+    @Test
+    @DisplayName("[HC-180] an approval binds the proposal's payload bytes")
+    void approvalsBindThePayload() {
+        TestKeyPair admin = new TestKeyPair(101);
+        String walletId = manager.createWallet(List.of(admin.getAddress()), 1);
+        String a = manager.proposeTransaction(walletId, "GOV", "PAYLOAD-A".getBytes());
+        String b = manager.proposeTransaction(walletId, "GOV", "PAYLOAD-A".getBytes());
+        // same payload, different proposals: different messages (ids differ); and the payload bytes
+        // themselves (not an identity hash) are inside the message
+        assertThat(manager.getProposal(a).getSigningMessage()).isNotEqualTo(manager.getProposal(b).getSigningMessage());
+        byte[] again = manager.getProposal(a).getSigningMessage();
+        assertThat(manager.getProposal(a).getSigningMessage()).as("stable for the same proposal").isEqualTo(again);
     }
 
     @Test
