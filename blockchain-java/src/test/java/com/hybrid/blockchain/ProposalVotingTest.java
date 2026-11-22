@@ -324,6 +324,49 @@ class ProposalVotingTest {
     }
 
     @Test
+    @DisplayName("[HC-138] a block whose COMMIT quorum arrived first is applied when the block arrives")
+    void commitQuorumBeforeTheBlock() throws Exception {
+        TestKeyPair[] k = {new TestKeyPair(8721), new TestKeyPair(8722), new TestKeyPair(8723), new TestKeyPair(8724)};
+        Map<String, byte[]> set = new HashMap<>();
+        for (TestKeyPair t : k) set.put(t.getAddress(), t.getPublicKey());
+        PBFTConsensus probe = new PBFTConsensus(set, k[0].getAddress(), k[0].getPrivateKey());
+        String leaderId = probe.getCurrentLeader();
+        probe.shutdown();
+        TestKeyPair leader = null, local = null;
+        for (TestKeyPair t : k) {
+            if (t.getAddress().equals(leaderId)) leader = t;
+            else if (local == null) local = t;
+        }
+        try (ChainFixture fx = new ChainFixture()) {
+            PBFTConsensus pbft = new PBFTConsensus(set, local.getAddress(), local.getPrivateKey());
+            fx.getBlockchain().setConsensus(pbft);
+            fx.getBlockchain().init();
+            pbft.setMessenger(new Captured());
+            java.security.KeyPairGenerator g = java.security.KeyPairGenerator.getInstance("EC", "BC");
+            g.initialize(new java.security.spec.ECGenParameterSpec("secp256r1"));
+            PeerNode node = new PeerNode(9076, fx.getBlockchain(), pbft, local.getPrivateKey(), g.generateKeyPair(),
+                    new com.hybrid.blockchain.security.CertificateAuthority(Crypto.hash("test-network-ca".getBytes())));
+            try {
+                Block b = proposal(fx.getBlockchain(), leader, System.currentTimeMillis());
+                int voters = 0;
+                for (TestKeyPair t : k) {   // the three other validators' COMMITs arrive before the block
+                    if (t == local) continue;
+                    PBFTConsensus.PBFTMessage c = new PBFTConsensus.PBFTMessage(PBFTConsensus.Phase.COMMIT, 0, 1, b.getHash(), t.getAddress());
+                    c.sign(t.getPrivateKey());
+                    pbft.addCommitVote(0, 1, b.getHash(), t.getAddress(), c.signature);
+                    voters++;
+                }
+                assertThat(voters).isEqualTo(3);
+                assertThat(fx.getBlockchain().getHeight()).isZero();
+                node.onProposal(b);
+                assertThat(fx.getBlockchain().getHeight()).as("applied on arrival").isEqualTo(1);
+            } finally {
+                node.shutdown();
+            }
+        }
+    }
+
+    @Test
     @DisplayName("PBFTConsensus refuses to record a conflicting vote under its own id")
     void ownConflictingVoteRefused() {
         TestKeyPair[] k = {new TestKeyPair(8711), new TestKeyPair(8712), new TestKeyPair(8713), new TestKeyPair(8714)};

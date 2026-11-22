@@ -67,7 +67,21 @@ public class PeerNode implements PBFTConsensus.PBFTMessenger {
             });
 
     void recordCandidate(String id, String address, int port) {
-        if (address == null || port <= 0 || port > 65535) return;
+        recordCandidate(id, address, port, false);
+    }
+
+    /**
+     * [HC-139] Any peer could set the dial address of any validator: a Byzantine validator announcing
+     * wrong addresses every 30 s made honest nodes redial the wrong host after a disconnect (or an
+     * attacker-chosen internal address). Now a third-party announcement can only fill in an id that
+     * has no address yet, never replace one, and only for ids this node would admit; first-hand
+     * knowledge (the socket address of a directly connected peer, with the port it announced)
+     * always wins.
+     */
+    void recordCandidate(String id, String address, int port, boolean firstHand) {
+        if (id == null || address == null || port <= 0 || port > 65535) return;
+        if (!isAuthorisedPeer(id)) return;
+        if (!firstHand && (discoveredPeers.containsKey(id) || peerManager.getPeer(id) != null)) return;
         discoveredPeers.put(id, address + ":" + port);
     }
 
@@ -358,6 +372,8 @@ public class PeerNode implements PBFTConsensus.PBFTMessenger {
                         PeerManager.PeerInfo info = peerManager.getPeer(id);
                         if (info != null && p.get("port") instanceof Number) {
                             info.setListenPort(((Number) p.get("port")).intValue());
+                            // [HC-139] first-hand: its socket address and the port it listens on
+                            recordCandidate(id, info.getAddress(), info.getListenPort(), true);
                         }
                         continue;
                     }
@@ -1119,6 +1135,8 @@ public class PeerNode implements PBFTConsensus.PBFTMessenger {
                 if (prepared != null) {
                     sendCommit(pbft, seq, prepared, view);
                 }
+                // [HC-138] the COMMIT quorum may have arrived before the block itself
+                if (pbft.hasQuorum(seq, PBFTConsensus.Phase.COMMIT)) applyBlockAtSequence(pbft, seq);
             }
         } else {
             blockchain.applyBlock(block);
@@ -1163,6 +1181,13 @@ public class PeerNode implements PBFTConsensus.PBFTMessenger {
     private void applyBlockAtSequence(PBFTConsensus pbft, long seq) {
         if (appliedSequences.computeIfAbsent(seq, k -> new AtomicBoolean(false)).compareAndSet(false, true)) {
             Block block = pbft.removePendingBlock(seq);
+            if (block == null) {
+                // [HC-138] the quorum is here but the block is not (yet): leave the height open, so
+                // the block's arrival can apply it. The flag used to stay set, and this height could
+                // then only arrive by sync (30 s rounds).
+                appliedSequences.get(seq).set(false);
+                return;
+            }
             if (block != null) {
                 try {
                     // [S7-01] The commit certificate must be for THIS block. hasQuorum()
@@ -1192,6 +1217,8 @@ public class PeerNode implements PBFTConsensus.PBFTMessenger {
                     }
                 } catch (Exception e) {
                     log.error("[CONSENSUS] Failed to apply block {}: {}", seq, e.getMessage());
+                    // [HC-138] a failed apply leaves the height open for another delivery or for sync
+                    if (blockchain.getHeight() < seq) appliedSequences.get(seq).set(false);
                 }
             }
         }
@@ -1307,6 +1334,7 @@ public class PeerNode implements PBFTConsensus.PBFTMessenger {
         pbft.getMessenger().broadcastPrepare(view, seq, block.getHash(), localAddress, prep.signature);
         String prepared = pbft.getQuorumHash(seq, PBFTConsensus.Phase.PREPARE);
         if (prepared != null) sendCommit(pbft, seq, prepared, view);
+        if (pbft.hasQuorum(seq, PBFTConsensus.Phase.COMMIT)) applyBlockAtSequence(pbft, seq);   // [HC-138]
     }
 
     @Override

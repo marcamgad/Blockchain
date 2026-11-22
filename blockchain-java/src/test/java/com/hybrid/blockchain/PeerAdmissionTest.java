@@ -51,11 +51,33 @@ class PeerAdmissionTest {
             PeerNode node = new PeerNode(0, Mockito.mock(Blockchain.class), consensus, a.getPrivateKey());
             java.util.List<Map<String, Object>> list = new java.util.ArrayList<>();
             for (int i = 0; i < 100; i++) list.add(Map.of("id", "fake-" + i, "address", "10.9.0." + (i % 250), "port", 6001));
+            list.add(Map.of("id", c.getAddress(), "address", "10.9.1.3", "port", 6001));   // a real validator
             byte[] payload = new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsBytes(list);
             node.getGossipEngine().onMessageReceived(com.hybrid.blockchain.p2p.P2PMessage.create(
                     b.getAddress(), b.getPrivateKey(), com.hybrid.blockchain.p2p.P2PMessage.Type.PEER_DISCOVERY, payload), b.getAddress());
             assertThat(node.getPeerManager().getPeerCount()).as("gossip table untouched").isZero();
-            assertThat(node.getDiscoveredPeers()).hasSizeLessThanOrEqualTo(PeerNode.MAX_DISCOVERED_PEERS).isNotEmpty();
+            // [HC-139] only ids this node would admit become dial candidates
+            assertThat(node.getDiscoveredPeers()).containsOnlyKeys(c.getAddress());
+
+            // [HC-139] a third party cannot replace a known address
+            list = new java.util.ArrayList<>(java.util.List.of(Map.of("id", c.getAddress(), "address", "10.66.6.6", "port", 6001)));
+            payload = new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsBytes(list);
+            node.getGossipEngine().onMessageReceived(com.hybrid.blockchain.p2p.P2PMessage.create(
+                    d.getAddress(), d.getPrivateKey(), com.hybrid.blockchain.p2p.P2PMessage.Type.PEER_DISCOVERY, payload), d.getAddress());
+            assertThat(node.getDiscoveredPeers().get(c.getAddress())).isEqualTo("10.9.1.3:6001");
+
+            // [HC-045] the candidate list stays bounded where non-validators are admitted (observers)
+            System.setProperty("ALLOW_OBSERVER_PEERS", "true");
+            try {
+                list = new java.util.ArrayList<>();
+                for (int i = 0; i < 100; i++) list.add(Map.of("id", "obs-" + i, "address", "10.9.2." + (i % 250), "port", 6001));
+                payload = new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsBytes(list);
+                node.getGossipEngine().onMessageReceived(com.hybrid.blockchain.p2p.P2PMessage.create(
+                        b.getAddress(), b.getPrivateKey(), com.hybrid.blockchain.p2p.P2PMessage.Type.PEER_DISCOVERY, payload), b.getAddress());
+                assertThat(node.getDiscoveredPeers()).hasSizeLessThanOrEqualTo(PeerNode.MAX_DISCOVERED_PEERS).hasSizeGreaterThan(1);
+            } finally {
+                System.clearProperty("ALLOW_OBSERVER_PEERS");
+            }
         } finally {
             consensus.shutdown();
         }
