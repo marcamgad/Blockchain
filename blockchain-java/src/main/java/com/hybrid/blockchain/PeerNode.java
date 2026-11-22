@@ -1124,12 +1124,11 @@ public class PeerNode implements PBFTConsensus.PBFTMessenger {
                         appliedSequences.get(seq).set(false); // allow the correct block later
                         return;
                     }
-                    // Bug 1 fix: mark committed BEFORE applyBlock so that
-                    // Blockchain.verifyBlock() finds the block in committedBlocks
                     // [HC-046] the certificate is stored with the block, so peers that sync it
-                    // later can verify the quorum themselves
+                    // later can verify the quorum themselves; verifyBlock accepts it.
+                    // [HC-128] no markCommitted here: Blockchain marks the block once it is applied
+                    // (it used to be marked first, so a failed apply left a phantom commit)
                     block.setCommitCertificate(pbft.buildCommitCertificate(seq, block.getHash()));
-                    pbft.markCommitted(block.getHash(), seq, block.getValidatorId());
                     blockchain.applyBlock(block);
                     log.info("[CONSENSUS] Applied block {} hash: {}", seq, block.getHash());
                     // Bug 7 fix: prune old entries to prevent unbounded memory growth

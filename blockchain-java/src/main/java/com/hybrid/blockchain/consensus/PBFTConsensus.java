@@ -249,6 +249,10 @@ public class PBFTConsensus implements Consensus {
      */
     private void resetTimer() {
         if (currentTimerTask != null) currentTimerTask.cancel(false);
+        // [HC-136] a node outside the validator set (gateway, observer) has no view to change: its
+        // timer only produced VIEW_CHANGEs every other node rejected ("Invalid VIEW_CHANGE
+        // signature", HC-119)
+        if (!isLocalValidator()) return;
         long delay = timeoutMs << Math.min(consecutiveTimeouts, 3);
         currentTimerTask = timer.schedule(() -> {
             consecutiveTimeouts++;
@@ -868,7 +872,18 @@ public class PBFTConsensus implements Consensus {
         }
     }
 
+    /** [HC-136] Whether this node is in the validator set. */
+    public boolean isLocalValidator() {
+        return localValidatorId != null && validators.containsKey(localValidatorId);
+    }
+
+    /** [HC-128, HC-136] Highest height recorded as committed (only applied blocks are recorded). */
+    public long getLastCommittedSeq() {
+        return lastCommittedSeq;
+    }
+
     public void triggerViewChange() {
+        if (!isLocalValidator()) return;   // [HC-136]
         long nextView = viewNumber + 1;
         // [E1] NO reputation penalty here. A local timer expiry is a locally-observed
         // event (E_ℓ): correct nodes time out at different moments under partial

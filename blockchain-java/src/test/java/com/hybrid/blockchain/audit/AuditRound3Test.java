@@ -463,4 +463,67 @@ class AuditRound3Test {
         json.remove("tokens");
         return json;
     }
+
+    /** A commit certificate for {@code b} from validators 1..3 (a quorum of 4) in view 0, as sync receives it. */
+    private static Block certify(Block b) {
+        List<Block.CommitSignature> cert = new java.util.ArrayList<>();
+        for (int i = 1; i <= 3; i++) {
+            TestKeyPair v = LedgerPoCFixture.VALIDATORS[i];
+            com.hybrid.blockchain.consensus.PBFTConsensus.PBFTMessage m = new com.hybrid.blockchain.consensus.PBFTConsensus.PBFTMessage(
+                    com.hybrid.blockchain.consensus.PBFTConsensus.Phase.COMMIT, 0, b.getIndex(), b.getHash(), v.getAddress());
+            m.sign(v.getPrivateKey());
+            cert.add(new Block.CommitSignature(v.getAddress(), 0, com.hybrid.blockchain.HexUtils.encode(m.signature)));
+        }
+        b.setCommitCertificate(cert);
+        return b;
+    }
+
+    /** [HC-136] A block applied by sync (certificate, no local vote) advances consensus progress. */
+    @Test
+    void hc136_aSyncedBlockAdvancesConsensus() throws Exception {
+        try (LedgerPoCFixture f = new LedgerPoCFixture()) {
+            String to = LedgerPoCFixture.VALIDATORS[0].getAddress();
+            Block b = certify(f.build(List.of(LedgerPoCFixture.mint(to, f.scheduledReward())), 0));
+            f.chain.applyBlock(b);   // the sync path: no markCommitted by the caller
+            assertThat(f.chain.getHeight()).isEqualTo(b.getIndex());
+            assertThat(f.consensus.getLastCommittedSeq()).isEqualTo(b.getIndex());
+        }
+    }
+
+    /** [HC-128] A certified block that fails to apply is not recorded as committed. */
+    @Test
+    void hc128_aFailedApplyRecordsNoCommit() throws Exception {
+        try (LedgerPoCFixture f = new LedgerPoCFixture()) {
+            String v0 = LedgerPoCFixture.VALIDATORS[0].getAddress();
+            Block tip = f.chain.getLatestBlock();
+            Block bad = new Block(tip.getIndex() + 1, tip.getTimestamp() + 1, new java.util.ArrayList<>(), tip.getHash(),
+                    tip.getDifficulty(), "ab".repeat(32));   // no execution produces this root
+            bad.setValidatorId(v0);
+            bad.setSignature(Crypto.sign(bad.signingDigest(), LedgerPoCFixture.VALIDATORS[0].getPrivateKey()));
+            certify(bad);
+            long before = f.consensus.getLastCommittedSeq();
+            assertThat(catchThrowable(() -> f.chain.applyBlock(bad))).isNotNull();
+            assertThat(f.consensus.getLastCommittedSeq()).isEqualTo(before);
+        }
+    }
+
+    /** [HC-136] A node outside the validator set never times out into VIEW_CHANGEs. */
+    @Test
+    void hc136_aNonValidatorCastsNoViewChange() {
+        java.util.Map<String, byte[]> vs = new java.util.LinkedHashMap<>();
+        for (TestKeyPair k : LedgerPoCFixture.VALIDATORS) vs.put(k.getAddress(), k.getPublicKey());
+        TestKeyPair gateway = new TestKeyPair(13601);
+        com.hybrid.blockchain.consensus.PBFTConsensus pbft =
+                new com.hybrid.blockchain.consensus.PBFTConsensus(vs, gateway.getAddress(), gateway.getPrivateKey());
+        try {
+            com.hybrid.blockchain.consensus.PBFTConsensus.PBFTMessenger messenger =
+                    org.mockito.Mockito.mock(com.hybrid.blockchain.consensus.PBFTConsensus.PBFTMessenger.class);
+            pbft.setMessenger(messenger);
+            pbft.triggerViewChange();
+            org.mockito.Mockito.verifyNoInteractions(messenger);
+            assertThat(pbft.getViewNumber()).isZero();
+        } finally {
+            pbft.shutdown();
+        }
+    }
 }

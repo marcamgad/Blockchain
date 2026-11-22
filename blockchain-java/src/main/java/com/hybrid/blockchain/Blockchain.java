@@ -1312,6 +1312,14 @@ public class Blockchain {
             storage.putMeta("difficulty", difficulty);
         }
         storage.commitBatch();   // [HC-089] the block and everything it changed, atomically
+        // [HC-128, HC-136] consensus progress follows the chain: every applied block, by any path
+        // (own commit, sync), and only once it is applied. PeerNode used to mark the block
+        // committed BEFORE applying it (a failed apply left consensus at a height the chain did
+        // not have) and the sync path never marked it (timer never reset, stale lastSeq).
+        if (consensus instanceof com.hybrid.blockchain.consensus.PBFTConsensus) {
+            ((com.hybrid.blockchain.consensus.PBFTConsensus) consensus)
+                    .markCommitted(block.getHash(), block.getIndex(), block.getValidatorId());
+        }
         } catch (Exception | Error e) {
             // [HC-150] Error too: an Error thrown mid-block (stack or heap exhaustion) used to skip
             // this rollback and leave the live state half-applied
