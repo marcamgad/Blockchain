@@ -140,6 +140,15 @@ public final class Config {
     public static final long CHAIN_ID_SIG_ACTIVATION_HEIGHT = 0L;
 
     /**
+     * [HC-151] From this height: BALANCE of an unknown address key is 0 (no scan over every account,
+     * no fallback to the contract's own balance); a CALL's value moves inside the child's state, so a
+     * failed child takes it back; a successful child's events are kept and the child gets its call
+     * input as the start of its memory; RETURN and REVERT pay 3 gas per 32-byte word copied.
+     * 0 = every new network.
+     */
+    public static final long VM_V2_ACTIVATION_HEIGHT = 0L;
+
+    /**
      * [O-6] Protocol constant (not an environment flag: a per-node setting would change validity).
      * PRIVATE_TRANSFER moves no value, so it is rejected. Consensus rule: a chain that already
      * contains PRIVATE_TRANSFER transactions cannot be replayed by nodes with this rule.

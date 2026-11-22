@@ -44,6 +44,21 @@ public class Interpreter {
     }
 
     /** [HC-149, HC-150] whether the VM safety rules apply at this block height. */
+    /** [HC-151] */
+    private boolean v2Rules() {
+        return context == null || context.blockHeight >= Config.VM_V2_ACTIVATION_HEIGHT;
+    }
+
+    /** [HC-151] RETURN/REVERT copy cost: 3 gas per 32-byte word. */
+    private void chargeCopy(long len) throws Exception {
+        if (v2Rules() && len > 0) deductGas(3 * ((len + 31) / 32));
+    }
+
+    /** [HC-151] A child call's input, placed at the start of its memory (bounded by the caller's). */
+    void loadInput(byte[] input) {
+        if (input != null) System.arraycopy(input, 0, memory, 0, Math.min(input.length, memory.length));
+    }
+
     private boolean safetyRules() {
         return context == null || context.blockHeight >= Config.VM_SAFETY_ACTIVATION_HEIGHT;
     }
@@ -88,6 +103,7 @@ public class Interpreter {
                     long retOffset = stack.pop();
                     long retLen = stack.pop();
                     checkRange(retOffset, retLen);   // [HC-150]
+                    chargeCopy(retLen);   // [HC-151] RETURN cost 0 gas whatever it copied
                     this.returnData = new byte[(int)retLen];
                     System.arraycopy(memory, (int)retOffset, this.returnData, 0, (int)retLen);
                     return;
@@ -96,6 +112,7 @@ public class Interpreter {
                     long rOff = stack.pop();
                     long rLen = stack.pop();
                     checkRange(rOff, rLen);   // [HC-150]
+                    chargeCopy(rLen);   // [HC-151]
                     byte[] rData = new byte[(int) rLen];
                     System.arraycopy(memory, (int) rOff, rData, 0, (int) rLen);
                     throw new RevertException(rData);
@@ -193,14 +210,24 @@ public class Interpreter {
                     else legacyDeductGas((int) childGasLimit);
 
                     try {
-                        // Transfer value
-                        if (callValue > 0) {
-                            context.state.debit(context.contractAddress, callValue);
-                            context.state.credit(targetAddr, callValue);
+                        AccountState childState;
+                        if (v2Rules()) {
+                            // [HC-151] the value moves inside the child's state: a failed child is
+                            // discarded with it (it used to stay transferred when the child failed)
+                            childState = context.state.cloneState();
+                            if (callValue > 0) {
+                                childState.debit(context.contractAddress, callValue);
+                                childState.credit(targetAddr, callValue);
+                            }
+                        } else {
+                            // Transfer value
+                            if (callValue > 0) {
+                                context.state.debit(context.contractAddress, callValue);
+                                context.state.credit(targetAddr, callValue);
+                            }
+                            // Clone state for child execution
+                            childState = context.state.cloneState();
                         }
-
-                        // Clone state for child execution
-                        AccountState childState = context.state.cloneState();
 
                         // Create child context
                         Interpreter.BlockchainContext childContext = new Interpreter.BlockchainContext(
@@ -222,10 +249,12 @@ public class Interpreter {
 
                         // Execute child interpreter
                         Interpreter childInterp = new Interpreter(targetAccount.getCode(), childGasLimit, childContext);
+                        if (v2Rules()) childInterp.loadInput(callInput);   // [HC-151] it was prepared, never passed
                         childInterp.execute();
 
                         // Merge child state changes (contract succeeded)
                         context.state.merge(childState);
+                        if (v2Rules()) context.events.addAll(childContext.events);   // [HC-151] they were dropped
 
                         // Copy return data
                         byte[] returnData = childInterp.getReturnData();
@@ -371,6 +400,13 @@ public class Interpreter {
                 case BALANCE:
                     long addrKey = stack.pop();
                     String resolvedAddr = context.addressRegistry.getOrDefault(addrKey, null);
+                    if (resolvedAddr == null && v2Rules()) {
+                        // [HC-151] the registry maps every account (as for CALL, HC-057): an unknown
+                        // key has no balance. The scan below hashed every address for 20 gas and
+                        // then answered with the contract's OWN balance.
+                        stack.push(0L);
+                        break;
+                    }
                     if (resolvedAddr == null) {
                         // Try interpreting as a direct address hash — look up by iterating
                         resolvedAddr = context.state.getAllAddresses().stream()
