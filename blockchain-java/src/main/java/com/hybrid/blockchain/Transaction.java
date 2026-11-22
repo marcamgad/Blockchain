@@ -334,9 +334,46 @@ public final class Transaction {
         }
     }
 
+    /**
+     * [HC-148] Successful signature checks, keyed by the transaction's complete signed content
+     * (body, both public keys, both signatures). Every transaction was verified at admission, again
+     * when a block was built, voted on and applied: up to four ECDSA + ML-DSA checks, the
+     * admission one under the chain's write lock. Only successes are cached, and the key is
+     * computed here, never taken from the txid a peer sends. Bounded, least recently used out.
+     */
+    private static final int VERIFIED_CACHE_SIZE = 16_384;
+    private static final java.util.Map<String, Boolean> VERIFIED = java.util.Collections.synchronizedMap(
+            new java.util.LinkedHashMap<String, Boolean>(1024, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(java.util.Map.Entry<String, Boolean> eldest) {
+                    return size() > VERIFIED_CACHE_SIZE;
+                }
+            });
+    private static final java.util.concurrent.atomic.AtomicLong SIGNATURE_VERIFICATIONS = new java.util.concurrent.atomic.AtomicLong();
+
+    /** Uncached signature verifications so far, for tests. */
+    static long signatureVerifications() {
+        return SIGNATURE_VERIFICATIONS.get();
+    }
+
+    private String verificationKey() {
+        return Crypto.bytesToHex(Crypto.hashWithDomain("HYBRIDCHAIN-TX-VERIFIED-v1",
+                serializeCanonical(), pubKey, signature, dilithiumPublicKey, dilithiumSignature,
+                new byte[]{(byte) (Config.REQUIRE_QUANTUM_SIG ? 1 : 0)}));
+    }
+
     public boolean verify() {
         if (signature == null || pubKey == null)
             return false;
+        String key = verificationKey();
+        if (VERIFIED.containsKey(key)) return true;
+        boolean ok = verifyUncached();
+        if (ok) VERIFIED.put(key, Boolean.TRUE);
+        return ok;
+    }
+
+    private boolean verifyUncached() {
+        SIGNATURE_VERIFICATIONS.incrementAndGet();
         if (Crypto.isHybridAddress(from))
             return verifyHybridBound();
         if (!Crypto.deriveAddress(pubKey).equals(from))

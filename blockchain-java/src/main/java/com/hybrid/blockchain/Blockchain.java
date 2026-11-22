@@ -1364,6 +1364,9 @@ public class Blockchain {
     }
 
     public boolean addTransaction(Transaction tx) throws Exception {
+        // [HC-148] the signature checks (ECDSA + ML-DSA) run here, outside the write lock; the
+        // validation below hits the verification cache (it still decides, under the lock)
+        if (tx.getFrom() != null) tx.verify();
         lock.writeLock().lock();
         try {
             // [HC-016] Transactions without a sender (MINT, UTXO) are created by the block
