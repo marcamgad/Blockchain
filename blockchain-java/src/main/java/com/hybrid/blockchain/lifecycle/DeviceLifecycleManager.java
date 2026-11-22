@@ -479,9 +479,7 @@ public class DeviceLifecycleManager {
             log.warn("[Lifecycle] ZK-Firmware integrity proof missing or invalid for device {}. Applying penalty.", deviceId);
             double penalty = record.getReputationScore() * 0.20;
             record.setReputationScore(record.getReputationScore() - penalty);
-            if (storage != null) {
-                com.hybrid.blockchain.reputation.ReputationEngine.writeScore(deviceId, record.getReputationScore(), storage);
-            }
+            // [HC-167] the record in state is the only home of the reputation (no storage mirror)
         }
 
         // Create firmware update record with commitment
@@ -638,12 +636,9 @@ public class DeviceLifecycleManager {
         if (record == null) {
             throw new IllegalArgumentException("Device not found: " + deviceId);
         }
-        // FIX 4: Always refresh reputation from storage so the value reflects
-        // any updates made by other components (e.g. slashing, cross-block penalties).
-        if (storage != null) {
-            double stored = com.hybrid.blockchain.reputation.ReputationEngine.readScore(deviceId, storage);
-            record.setReputationScore(stored);
-        }
+        // [HC-167] the reputation is the record's own (replicated, hashed into the state root). It
+        // used to be overwritten from node-local storage on every read, so the value depended on
+        // whether this JVM had restarted or rolled back since it started from genesis.
         return record;
     }
 
@@ -670,10 +665,10 @@ public class DeviceLifecycleManager {
             DeviceRecord record = deviceRegistry.get(deviceId);
             if (record == null) return;
 
-            // Read current score (from storage if available, else in-memory)
-            double oldScore = storage != null
-                    ? com.hybrid.blockchain.reputation.ReputationEngine.readScore(deviceId, storage)
-                    : record.getReputationScore();
+            // [HC-167] the record's own score: it is consensus state. It used to be read from and
+            // written to node-local storage during execution, outside the block's batch and not
+            // undone by a rollback, so nodes with different histories disagreed on it.
+            double oldScore = record.getReputationScore();
 
             // Apply inactivity penalty first
             double penalisedScore = oldScore;
@@ -684,17 +679,9 @@ public class DeviceLifecycleManager {
             }
 
             // Apply success/failure delta and persist
-            double newScore;
-            if (storage != null) {
-                // FIX 4: updateScore reads from storage, writes back — atomic for this thread
-                // Temporarily write penalised score so updateScore builds on it
-                com.hybrid.blockchain.reputation.ReputationEngine.writeScore(deviceId, penalisedScore, storage);
-                newScore = com.hybrid.blockchain.reputation.ReputationEngine
-                        .updateScore(deviceId, success, storage);
-            } else {
-                newScore = com.hybrid.blockchain.reputation.ReputationEngine
-                        .calculateNewScore(penalisedScore, success);
-            }
+            // [HC-167] same formula as ReputationEngine.updateScore, without the storage round trip
+            double newScore = com.hybrid.blockchain.reputation.ReputationEngine
+                    .calculateNewScore(penalisedScore, success);
 
             record.setReputationScore(newScore);
             record.setLastActivityBlock(currentBlockHeight);
