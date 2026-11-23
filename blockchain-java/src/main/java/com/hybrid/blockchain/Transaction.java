@@ -29,7 +29,9 @@ public final class Transaction {
          *  Gateway aggregates N device TELEMETRY packets into 1 tx (MessagePack-encoded). */
         TELEMETRY_BATCH,
         /** [O-5] Two conflicting signed votes of one validator; jails it on every node. Appended last: ordinals are hashed. */
-        EQUIVOCATION_EVIDENCE
+        EQUIVOCATION_EVIDENCE,
+        /** [HC-176] Moves native balance into UTXO outputs (the only way into the UTXO ledger). Appended last: ordinals are hashed. */
+        UTXO_DEPOSIT
     }
 
     private static final byte[] DOMAIN_PREFIX = "TX\0".getBytes(StandardCharsets.UTF_8);

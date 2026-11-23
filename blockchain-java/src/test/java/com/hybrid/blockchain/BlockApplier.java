@@ -81,7 +81,7 @@ public class BlockApplier {
 
         // 5. Note: We don't simulate deferred actions since they only commit after finality (chain.size() >= 7)
                 
-        String stateRoot = simState.calculateStateRoot();
+        String stateRoot = Blockchain.stateRoot(simState, simUtxo);   // [HC-176] the UTXO set is in the root
         System.err.println("[BlockApplier] Block " + nextIndex + " simulated state root: " + stateRoot);
         
         Block block = new Block(

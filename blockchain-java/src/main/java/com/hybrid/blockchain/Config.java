@@ -191,6 +191,15 @@ public final class Config {
     public static final long ATTESTATION_V2_ACTIVATION_HEIGHT = 0L;
 
     /**
+     * [HC-176] From this height the UTXO ledger is usable and verified: UTXO_DEPOSIT moves native
+     * balance into outputs, a UTXO spend may withdraw (to + amount) into an account and must spend
+     * its inputs exactly (outputs + withdrawal + fee), and a non-empty UTXO set joins the block state
+     * root (Blockchain.stateRoot). Before, no path created a first output and the set was outside
+     * the root (checkpoints only). 0 = new networks.
+     */
+    public static final long UTXO_LEDGER_ACTIVATION_HEIGHT = 0L;
+
+    /**
      * [O-6] Protocol constant (not an environment flag: a per-node setting would change validity).
      * PRIVATE_TRANSFER moves no value, so it is rejected. Consensus rule: a chain that already
      * contains PRIVATE_TRANSFER transactions cannot be replayed by nodes with this rule.

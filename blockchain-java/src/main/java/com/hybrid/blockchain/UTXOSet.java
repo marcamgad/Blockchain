@@ -125,6 +125,11 @@ public class UTXOSet {
         return new Spendable(total, utxos);
     }
 
+    /** [HC-176] True if no output is unspent. */
+    public boolean isEmpty() {
+        return map.isEmpty();
+    }
+
     public long getBalance(String address) {
         long balance = 0;
         for (UTXO u : map.values()) {

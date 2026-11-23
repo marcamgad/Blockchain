@@ -66,7 +66,8 @@ public class Mempool {
         map.put(tx.getId(), tx);
         sizes.put(tx.getId(), Math.max(1, tx.serializeCanonical().length));
         admittedAt.put(tx.getId(), System.currentTimeMillis());
-        if (tx.getFrom() != null)
+        // [HC-176] a UTXO spend has no nonce: it is not in the per-sender nonce index
+        if (tx.getFrom() != null && tx.getType() != Transaction.Type.UTXO)
             bySender.computeIfAbsent(tx.getFrom(), k -> new TreeMap<>()).put(tx.getNonce(), tx.getId());
     }
 
@@ -74,7 +75,7 @@ public class Mempool {
         Transaction tx = map.remove(id);
         sizes.remove(id);
         admittedAt.remove(id);
-        if (tx != null && tx.getFrom() != null) {
+        if (tx != null && tx.getFrom() != null && tx.getType() != Transaction.Type.UTXO) {
             TreeMap<Long, String> nonces = bySender.get(tx.getFrom());
             if (nonces != null) {
                 nonces.remove(tx.getNonce(), id);
@@ -272,7 +273,7 @@ public class Mempool {
             List<Transaction> systemTxs = new ArrayList<>();
             
             for (Transaction tx : map.values()) {
-                if (tx.getFrom() == null) {
+                if (tx.getFrom() == null || tx.getType() == Transaction.Type.UTXO) {   // [HC-176] no nonce: ready now
                     systemTxs.add(tx);
                 } else {
                     bySender.computeIfAbsent(tx.getFrom(), k -> new ArrayList<>()).add(tx);

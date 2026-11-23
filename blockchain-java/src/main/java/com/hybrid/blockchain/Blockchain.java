@@ -265,7 +265,7 @@ public class Blockchain {
                         // [HC-070] the UTXO set is part of the checkpoint too; it used to be loaded unchecked
                         boolean utxoOk = candidateUtxo != null && latestCp.getUtxoRoot() != null
                                 && latestCp.getUtxoRoot().equals(Crypto.bytesToHex(candidateUtxo.canonicalHash()));
-                        if (countersOk && utxoOk && candidateState.calculateStateRoot().equals(latestCp.getStateRoot())) {
+                        if (countersOk && utxoOk && stateRoot(candidateState, candidateUtxo).equals(latestCp.getStateRoot())) {
                             state = candidateState;
                             utxo = candidateUtxo;
                             totalMinted = ((Number) cpMinted).longValue();
@@ -313,7 +313,7 @@ public class Blockchain {
      * edit) is refused instead of running on silently wrong state: resync from empty storage.
      */
     private void requireStateMatches(Block tip, String source) {
-        String root = state.calculateStateRoot();
+        String root = stateRoot(state, utxo);
         if (tip.getStateRoot() != null && !tip.getStateRoot().equals(root)) {
             throw new IllegalStateException("[HC-089] stored state (" + source + ") does not match block "
                     + tip.getIndex() + ": state root " + root + " != " + tip.getStateRoot()
@@ -432,6 +432,7 @@ public class Blockchain {
             tx.getType() != Transaction.Type.FEDERATED_COMMIT &&
             tx.getType() != Transaction.Type.IOT_MANAGEMENT &&
             tx.getType() != Transaction.Type.UTXO &&
+            tx.getType() != Transaction.Type.UTXO_DEPOSIT &&
             tx.getType() != Transaction.Type.PRIVATE_TRANSFER &&
             tx.getType() != Transaction.Type.TELEMETRY_BATCH &&
             tx.getType() != Transaction.Type.EQUIVOCATION_EVIDENCE &&
@@ -451,8 +452,14 @@ public class Blockchain {
                 // inputs and outputs [-X, +X] passed "0 >= 0" and created X from nothing.
                 if (tx.getFrom() == null || !tx.verify())
                     throw new Exception("UTXO transaction must be signed by the owner of its inputs");
+                // [HC-176] from the activation height a spend may withdraw (to + amount) into an
+                // account, so it may have no outputs, and it must spend its inputs exactly
+                boolean utxoLedger = utxoLedgerActive();
+                long withdrawal = utxoLedger ? tx.getAmount() : 0;
+                if (withdrawal > 0 && (tx.getTo() == null || tx.getTo().isBlank()))
+                    throw new Exception("UTXO withdrawal needs a destination account");
                 if (tx.getInputs() == null || tx.getInputs().isEmpty()
-                        || tx.getOutputs() == null || tx.getOutputs().isEmpty())
+                        || ((tx.getOutputs() == null || tx.getOutputs().isEmpty()) && withdrawal <= 0))
                     throw new Exception("UTXO transaction missing inputs/outputs");
                 java.util.Set<String> seenInputs = new java.util.HashSet<>();
                 long totalInput = 0;
@@ -466,14 +473,41 @@ public class Blockchain {
                         throw new Exception("UTXO input " + key + " is not owned by the signer");
                     totalInput = Math.addExact(totalInput, utxo.getAmount(inp.getTxid(), inp.getIndex()));
                 }
-                long totalOutput = 0;
-                for (UTXOOutput out : tx.getOutputs()) {
+                long totalOutput = withdrawal;
+                if (tx.getOutputs() != null) for (UTXOOutput out : tx.getOutputs()) {
                     if (out.getAmount() <= 0 || out.getAddress() == null || out.getAddress().isBlank())
                         throw new Exception("UTXO outputs must be positive and addressed");
                     totalOutput = Math.addExact(totalOutput, out.getAmount());
                 }
                 if (totalInput < Math.addExact(totalOutput, tx.getFee()))
                     throw new Exception("Insufficient UTXO input sum");
+                // [HC-176] an input surplus beyond outputs + fee used to vanish (supply shrank)
+                if (utxoLedger && totalInput != Math.addExact(totalOutput, tx.getFee()))
+                    throw new Exception("UTXO inputs " + totalInput + " must equal outputs + withdrawal + fee " + Math.addExact(totalOutput, tx.getFee()));
+                break;
+            }
+
+            case UTXO_DEPOSIT: {
+                // [HC-176] the way into the UTXO ledger: native balance -> outputs, nonce and fee as
+                // for an account transfer
+                if (!utxoLedgerActive()) throw new Exception("UTXO_DEPOSIT is not active yet");
+                if (tx.getFrom() == null) throw new Exception("UTXO_DEPOSIT needs a sender");
+                if (tx.getInputs() != null && !tx.getInputs().isEmpty()) throw new Exception("UTXO_DEPOSIT has no inputs");
+                if (tx.getOutputs() == null || tx.getOutputs().isEmpty()) throw new Exception("UTXO_DEPOSIT has no outputs");
+                long outSum = 0;
+                for (UTXOOutput out : tx.getOutputs()) {
+                    if (out.getAmount() <= 0 || out.getAddress() == null || out.getAddress().isBlank())
+                        throw new Exception("UTXO outputs must be positive and addressed");
+                    outSum = Math.addExact(outSum, out.getAmount());
+                }
+                if (outSum != tx.getAmount())
+                    throw new Exception("UTXO_DEPOSIT amount " + tx.getAmount() + " must equal its outputs " + outSum);
+                if (state.getBalance(tx.getFrom()) < Math.addExact(tx.getAmount(), tx.getFee()))
+                    throw new Exception("Insufficient funds");
+                if (!skipNonce) {
+                    long expectedNonce = expectedAdmissionNonce(tx);
+                    if (tx.getNonce() != expectedNonce) throw new IllegalArgumentException("Invalid nonce: expected " + expectedNonce + " got " + tx.getNonce());
+                }
                 break;
             }
 
@@ -1134,7 +1168,7 @@ public class Blockchain {
                     totalFees = Math.addExact(totalFees, tx.getFee());
                 }
                 if (totalFees > 0) simState.credit(block.getValidatorId(), totalFees);
-                String root = simState.calculateStateRoot();
+                String root = stateRoot(simState, simUtxo);
                 if (!root.equals(block.getStateRoot()))
                     throw new Exception("Invalid state root: expected " + block.getStateRoot() + " got " + root);
             } finally {
@@ -1265,7 +1299,7 @@ public class Blockchain {
             hardwareManager.commitDeferredActions(finalizedBlock.getHash(), awaiting);
         }
 
-        String computedStateRoot = state.calculateStateRoot();
+        String computedStateRoot = stateRoot(state, utxo);
         if (!computedStateRoot.equals(block.getStateRoot())) {
             throw new Exception("Invalid state root: expected " + block.getStateRoot() + " got " + computedStateRoot);
         }
@@ -1423,6 +1457,7 @@ public class Blockchain {
             case ACCOUNT:
             case CONTRACT:
             case BURN:
+            case UTXO_DEPOSIT:   // [HC-176]
                 return Math.addExact(tx.getAmount(), tx.getFee());
             case UTXO:
                 return 0;
@@ -1664,7 +1699,7 @@ public class Blockchain {
                 log.debug("[Mining] Simulating fee credit {} to miner {} for state-root accuracy", simTotalFees, minerAddress);
             }
 
-            String postStateRoot = clonedState.calculateStateRoot();
+            String postStateRoot = stateRoot(clonedState, clonedUtxo);
             Block newBlock = new Block((int)nextIndex, timestamp, txsToInclude,
                     prev.getHash(), difficulty, postStateRoot);
             // [HC-016] the proposer id must be the address the MINT and the fees are paid to
@@ -1682,12 +1717,23 @@ public class Blockchain {
                 for (UTXOInput inp : tx.getInputs()) {
                     targetUtxo.spendOutput(inp.getTxid(), inp.getIndex());
                 }
-                List<UTXOOutput> outs = tx.getOutputs();
+                List<UTXOOutput> outs = tx.getOutputs() == null ? List.of() : tx.getOutputs();
                 for (int i = 0; i < outs.size(); i++) {
                     UTXOOutput out = outs.get(i);
                     targetUtxo.addOutput(tx.getId(), i, out.getAddress(), out.getAmount());
                 }
+                // [HC-176] withdrawal into an account
+                if (blockIndex >= Config.UTXO_LEDGER_ACTIVATION_HEIGHT && tx.getAmount() > 0) targetState.credit(tx.getTo(), tx.getAmount());
                 return new ExecutionResult(0, null, null, transactionEvents);
+            case UTXO_DEPOSIT: {   // [HC-176] native balance -> outputs
+                targetState.debit(tx.getFrom(), Math.addExact(tx.getAmount(), tx.getFee()));
+                targetState.incrementNonce(tx.getFrom());
+                List<UTXOOutput> deposits = tx.getOutputs();
+                for (int i = 0; i < deposits.size(); i++) {
+                    targetUtxo.addOutput(tx.getId(), i, deposits.get(i).getAddress(), deposits.get(i).getAmount());
+                }
+                return new ExecutionResult(0, null, null, transactionEvents);
+            }
             case ACCOUNT:
                 if (tx.getFrom() != null) {
                     targetState.debit(tx.getFrom(), Math.addExact(tx.getAmount(), tx.getFee()));
@@ -2204,6 +2250,23 @@ public class Blockchain {
         void run() throws Exception;
     }
 
+    /**
+     * [HC-176] The block state root: the account-state root, combined with the UTXO set's canonical
+     * hash once the set is non-empty (UTXO_LEDGER_ACTIVATION_HEIGHT). An empty set leaves the root
+     * unchanged, so existing chains keep their roots; a UTXO divergence used to go unnoticed per block.
+     */
+    public static String stateRoot(AccountState s, UTXOSet u) {
+        String root = s.calculateStateRoot();
+        if (u == null || u.isEmpty() || s.getBlockHeight() < Config.UTXO_LEDGER_ACTIVATION_HEIGHT) return root;
+        return Crypto.bytesToHex(Crypto.hashWithDomain("HC-STATE-ROOT-UTXO-v1", Crypto.hexToBytes(root), u.canonicalHash()));
+    }
+
+    /** [HC-176] Whether the next block is past UTXO_LEDGER_ACTIVATION_HEIGHT. */
+    private boolean utxoLedgerActive() {
+        long next = chain.isEmpty() ? 0 : getHeight() + 1;
+        return next >= Config.UTXO_LEDGER_ACTIVATION_HEIGHT;
+    }
+
     /** [HC-145] base fee + FEE_PER_KIB per started KiB of data beyond FREE_DATA_BYTES. */
     public static long minimumFee(long baseFee, int dataBytes) {
         long extra = Math.max(0, dataBytes - Config.FREE_DATA_BYTES);
@@ -2314,7 +2377,7 @@ public class Blockchain {
     public void recalculateStateRoot() {
         Block latest = getLatestBlock();
         if (latest != null) {
-                    latest.setStateRoot(state.calculateStateRoot());
+                    latest.setStateRoot(stateRoot(state, utxo));
         }
     }
 
