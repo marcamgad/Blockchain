@@ -668,7 +668,7 @@ public class PeerNode implements PBFTConsensus.PBFTMessenger {
             }
             byte[] payload = new ObjectMapper().writeValueAsBytes(list);
             P2PMessage msg = P2PMessage.create(localAddress, privateKey, P2PMessage.Type.PEER_DISCOVERY, payload);
-            gossipEngine.onMessageReceived(msg, localAddress);
+            gossipEngine.originate(msg);   // [HC-188] own message: re-sent copies go out again
         } catch (Exception e) {
             log.warn("[P2P] Error broadcasting peer list: {}", e.getMessage());
         }
@@ -1229,7 +1229,7 @@ public class PeerNode implements PBFTConsensus.PBFTMessenger {
             data.put("subtype", subtype);
             byte[] payload = new ObjectMapper().writeValueAsBytes(data);
             P2PMessage msg = P2PMessage.create(localAddress, privateKey, P2PMessage.Type.CONSENSUS, payload);
-            gossipEngine.onMessageReceived(msg, localAddress); // Local "injection"
+            gossipEngine.originate(msg);   // [HC-188] own message: re-sent copies go out again
         } catch (Exception e) {
             log.error("Error broadcasting PBFT message: {}", e.getMessage());
         }
@@ -1350,7 +1350,7 @@ public class PeerNode implements PBFTConsensus.PBFTMessenger {
     public void broadcastTransaction(Transaction tx) {
         byte[] payload = blockchain.serializeTransaction(tx);
         P2PMessage msg = P2PMessage.create(localAddress, privateKey, P2PMessage.Type.TRANSACTION, payload);
-        gossipEngine.onMessageReceived(msg, localAddress);
+        gossipEngine.originate(msg);   // [HC-188] own message: re-sent copies go out again
     }
 
     public void broadcastFLModel(int round, String modelHash, double[] weights) {
@@ -1365,7 +1365,7 @@ public class PeerNode implements PBFTConsensus.PBFTMessenger {
             P2PMessage msg = P2PMessage.create(localAddress, privateKey,
                     P2PMessage.Type.FL_MODEL_BROADCAST,
                     payload.getBytes(StandardCharsets.UTF_8));
-            gossipEngine.onMessageReceived(msg, localAddress);
+            gossipEngine.originate(msg);   // [HC-188] own message: re-sent copies go out again
             log.info("[FL] Broadcast model round={} hash={}", round,
                     modelHash.length() > 12 ? modelHash.substring(0, 12) : modelHash);
         } catch (Exception e) {
@@ -1398,7 +1398,7 @@ public class PeerNode implements PBFTConsensus.PBFTMessenger {
     public void broadcastBlock(Block block) {
         byte[] payload = blockchain.serializeBlock(block);
         P2PMessage msg = P2PMessage.create(localAddress, privateKey, P2PMessage.Type.BLOCK, payload);
-        gossipEngine.onMessageReceived(msg, localAddress);
+        gossipEngine.originate(msg);   // [HC-188] own message: re-sent copies go out again
     }
 
     public void broadcastCheckpointRequest(Checkpoint cp) {
@@ -1414,7 +1414,7 @@ public class PeerNode implements PBFTConsensus.PBFTMessenger {
                     cp.getUtxoRoot(), cp.getTimestamp(), new HashMap<>());
             byte[] payload = new ObjectMapper().writeValueAsBytes(request);
             P2PMessage msg = P2PMessage.create(localAddress, privateKey, P2PMessage.Type.CHECKPOINT, payload);
-            gossipEngine.onMessageReceived(msg, localAddress);
+            gossipEngine.originate(msg);   // [HC-188] own message: re-sent copies go out again
         } catch (Exception e) {
             log.error("[P2P] Failed to broadcast checkpoint request", e);
         }

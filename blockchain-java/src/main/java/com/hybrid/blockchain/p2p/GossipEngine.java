@@ -46,6 +46,27 @@ public class GossipEngine {
     }
 
     /**
+     * [HC-188] Sends a message this node created. The first copy is handled locally and relayed
+     * like any received message; an identical copy sent later (a VIEW_CHANGE re-sent on the next
+     * timeout is byte-identical: same view, height and RFC 6979 signature) is relayed again but not
+     * handled twice. It used to go through the duplicate check, which dropped it before it left
+     * the node: after a partition healed, no re-sent view-change vote ever reached a peer.
+     */
+    public void originate(P2PMessage message) {
+        if (message == null) return;
+        if (isPointToPoint(message.getType())) { deliverDirect(message); return; }
+        boolean seen;
+        synchronized (seenMessages) {
+            seen = seenMessages.containsKey(message.getMessageId());
+        }
+        if (seen) {
+            if (message.getPayload() != null && message.getPayload().length <= 1024 * 1024) relay(message, null);
+            return;
+        }
+        if (process(message)) relay(message, null);
+    }
+
+    /**
      * [HC-106] Sync requests and responses are between two peers. Through the gossip path they were
      * de-duplicated by hash(sender, type, payload), so a node asking again for the same range got
      * no answer (and an identical response was dropped), and both were relayed to random peers.
