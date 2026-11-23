@@ -29,9 +29,10 @@ public class PrivateDataCompleteTest {
         manager.createCollection(colId, members);
         manager.addData(colId, "report-1", data);
         
-        // PD1.3: Hash check
-        byte[] expectedHash = Crypto.hash(data);
-        assertThat(manager.getDataHash(colId, "report-1")).containsExactly(expectedHash);
+        // PD1.3: Hash check. [HC-179] This asserted that the public value IS SHA-256(plaintext), which
+        // lets anyone test guesses of a low-entropy value; it is now a salted commitment.
+        assertThat(manager.getDataHash(colId, "report-1")).hasSize(32).isNotEqualTo(Crypto.hash(data));
+        assertThat(manager.getCollection(colId).verifyDataIntegrity("report-1", data)).isTrue();
         
         // PD1.1: Retrieval
         assertThat(manager.getData("alice", colId, "report-1")).containsExactly(data);

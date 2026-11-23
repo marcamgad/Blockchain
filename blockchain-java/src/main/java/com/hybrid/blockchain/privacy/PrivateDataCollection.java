@@ -4,20 +4,26 @@ import org.slf4j.LoggerFactory;
 
 import com.hybrid.blockchain.Crypto;
 import javax.crypto.Cipher;
-import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
-import javax.crypto.spec.SecretKeySpec;
-import java.security.SecureRandom;
+import javax.crypto.spec.GCMParameterSpec;
+import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Private Data Collection for confidential IoT data
- * 
+ *
  * Allows authorized members to read/write encrypted data while maintaining
- * public hashes for integrity verification.
- * 
- * Use cases:
+ * public commitments for integrity verification.
+ *
+ * <p>[HC-179] What is replicated (in {@code AccountState}) is only the member list and, per key, a
+ * salted commitment {@link #commitment}. The collection key, the ciphertexts and the salts are
+ * node-local ({@link PrivateDataVault}). Before: the raw key was serialised into the state next to
+ * the ciphertext, encryption was AES-ECB (equal blocks visible, no integrity), and the "public hash"
+ * was SHA-256 of the plaintext (a low-entropy value such as a reading could be guessed from it).
+ * Data is now AES-256-GCM with a fresh 96-bit IV per write, bound to (collection, key).
+ *
+ * <p>Use cases:
  * - Private sensor readings (health data, location, etc.)
  * - Confidential device configurations
  * - Secure inter-device communication
@@ -25,54 +31,70 @@ import java.util.concurrent.ConcurrentHashMap;
 public class PrivateDataCollection {
     private static final Logger log = LoggerFactory.getLogger(PrivateDataCollection.class);
 
+    private static final int IV_BYTES = 12, TAG_BITS = 128, SALT_BYTES = 32;
+
     private final String collectionId;
     private final List<String> authorizedMembers; // Addresses allowed to access
-    private final Map<String, byte[]> privateData; // Encrypted data
-    private final Map<String, byte[]> publicHashes; // Public hashes for verification
-    private final SecretKey collectionKey; // Shared encryption key
-
-    private static final SecureRandom RANDOM = new SecureRandom();
+    private final Map<String, byte[]> publicHashes; // on-chain salted commitments
+    private final PrivateDataVault vault = PrivateDataVault.NODE;
 
     /**
      * Create a new private data collection
-     * 
+     *
      * @param collectionId      Unique identifier
      * @param authorizedMembers List of addresses allowed to access
      */
     public PrivateDataCollection(String collectionId, List<String> authorizedMembers) {
         this.collectionId = collectionId;
         this.authorizedMembers = new ArrayList<>(authorizedMembers);
-        this.privateData = new ConcurrentHashMap<>();
         this.publicHashes = new ConcurrentHashMap<>();
-        this.collectionKey = generateCollectionKey();
+        vault.key(collectionId);
+    }
+
+    /** [HC-179] The on-chain value for one item: a salted, domain-separated commitment. */
+    public static byte[] commitment(String collectionId, String key, byte[] salt, byte[] data) {
+        return Crypto.hashWithDomain("HC-PDC-COMMIT-v1", utf8(collectionId), utf8(key), salt, data);
+    }
+
+    /** [HC-179] What a member signs to write {@code data} under {@code key}. */
+    public static byte[] writeDigest(String collectionId, String key, byte[] data) {
+        return Crypto.hashWithDomain("HC-PDC-WRITE-v1",
+                Integer.toString(com.hybrid.blockchain.Config.NETWORK_ID).getBytes(StandardCharsets.UTF_8),
+                utf8(collectionId), utf8(key), Crypto.hash(data));
+    }
+
+    /**
+     * [HC-179] Authenticated write: the caller is the address of {@code callerPublicKey}, which must
+     * have signed {@link #writeDigest}. The String-caller overload trusts its argument (the layer
+     * calling it must have authenticated the caller).
+     */
+    public void writePrivateData(String key, byte[] data, byte[] callerPublicKey, byte[] signature) {
+        if (callerPublicKey == null || signature == null
+                || !Crypto.verify(writeDigest(collectionId, key, data), signature, callerPublicKey))
+            throw new SecurityException("Write to " + collectionId + " is not signed by its caller");
+        writePrivateData(key, data, Crypto.deriveAddress(callerPublicKey));
     }
 
     /**
      * Write private data (only authorized members)
-     * 
+     *
      * @param key    Data key
      * @param data   Raw data (will be encrypted)
-     * @param caller Address of caller
+     * @param caller Address of caller (already authenticated by the caller of this method)
      */
     public void writePrivateData(String key, byte[] data, String caller) {
         if (!isAuthorized(caller)) {
             throw new SecurityException("Caller not authorized for collection: " + collectionId);
         }
-
-        // Encrypt data
-        byte[] encrypted = encrypt(data);
-        privateData.put(key, encrypted);
-
-        // Store public hash for verification
-        byte[] hash = Crypto.hash(data);
-        publicHashes.put(key, hash);
-
+        byte[] salt = PrivateDataVault.randomBytes(SALT_BYTES);
+        vault.put(PrivateDataVault.slot(collectionId, key), encrypt(key, data, vault.key(collectionId)), salt);
+        publicHashes.put(key, commitment(collectionId, key, salt, data));
         log.info("[PrivateData] Written to collection {} key: {}", collectionId, key);
     }
 
     /**
      * Read private data (only authorized members)
-     * 
+     *
      * @param key    Data key
      * @param caller Address of caller
      * @return Decrypted data
@@ -85,35 +107,31 @@ public class PrivateDataCollection {
         if (!isAuthorized(caller)) {
             throw new SecurityException("Caller not authorized for collection: " + collectionId);
         }
-
-        byte[] encrypted = privateData.get(key);
-        if (encrypted == null) {
+        byte[] encrypted = vault.ciphertext(PrivateDataVault.slot(collectionId, key));
+        if (encrypted == null || !publicHashes.containsKey(key)) {
             return Optional.empty();
         }
-
-        return Optional.of(decrypt(encrypted));
+        return Optional.of(decrypt(key, encrypted, vault.key(collectionId)));
     }
 
     /**
-     * Verify data integrity without revealing content
-     * Anyone can verify, but only authorized members can read
-     * 
-     * @param key         Data key
-     * @param claimedData Data to verify
-     * @return true if hash matches
+     * Verify data integrity against the on-chain commitment. Needs the salt, which this node holds
+     * only if it holds the data: a non-member cannot test guesses against the commitment.
      */
     public boolean verifyDataIntegrity(String key, byte[] claimedData) {
-        byte[] publicHash = publicHashes.get(key);
-        if (publicHash == null) {
-            return false;
-        }
+        byte[] salt = vault.salt(PrivateDataVault.slot(collectionId, key));
+        return salt != null && verifyDataIntegrity(key, claimedData, salt);
+    }
 
-        byte[] claimedHash = Crypto.hash(claimedData);
-        return Arrays.equals(publicHash, claimedHash);
+    /** Verification by someone given the data and its salt by a member. */
+    public boolean verifyDataIntegrity(String key, byte[] claimedData, byte[] salt) {
+        byte[] publicHash = publicHashes.get(key);
+        return publicHash != null && claimedData != null && salt != null
+                && java.security.MessageDigest.isEqual(publicHash, commitment(collectionId, key, salt, claimedData));
     }
 
     /**
-     * Get public hash for a key (anyone can access)
+     * Get the public commitment for a key (anyone can access)
      */
     public byte[] getPublicHash(String key) {
         return publicHashes.get(key);
@@ -123,7 +141,7 @@ public class PrivateDataCollection {
      * Check if data exists
      */
     public boolean hasData(String key) {
-        return privateData.containsKey(key);
+        return publicHashes.containsKey(key);
     }
 
     /**
@@ -141,14 +159,22 @@ public class PrivateDataCollection {
     }
 
     /**
-     * Remove authorized member
+     * Remove authorized member. [HC-179] The collection is re-keyed (this node's data re-encrypted):
+     * a removed member keeps the old key but cannot decrypt anything written or held from now on.
      */
     public void removeAuthorizedMember(String address, String caller) {
         if (!isAuthorized(caller)) {
             throw new SecurityException("Only authorized members can remove members");
         }
 
-        authorizedMembers.remove(address);
+        if (authorizedMembers.remove(address)) {
+            SecretKey old = vault.key(collectionId);
+            SecretKey fresh = vault.rotateKey(collectionId);
+            for (String slot : vault.slotsOf(collectionId)) {
+                String key = slot.substring(collectionId.length() + 1);
+                vault.put(slot, encrypt(key, decrypt(key, vault.ciphertext(slot), old), fresh), vault.salt(slot));
+            }
+        }
         log.info("[PrivateData] Removed member {} from collection {}", address, collectionId);
     }
 
@@ -177,7 +203,7 @@ public class PrivateDataCollection {
      * Get number of data items
      */
     public int getDataCount() {
-        return privateData.size();
+        return publicHashes.size();
     }
 
     /**
@@ -188,104 +214,87 @@ public class PrivateDataCollection {
             throw new SecurityException("Caller not authorized for collection: " + collectionId);
         }
 
-        privateData.remove(key);
+        vault.remove(PrivateDataVault.slot(collectionId, key));
         publicHashes.remove(key);
         log.info("[PrivateData] Deleted from collection {} key: {}", collectionId, key);
     }
 
-    // Encryption/Decryption
+    // Encryption/Decryption: AES-256-GCM, IV || ciphertext+tag, bound to (collection, key)
 
-    private byte[] encrypt(byte[] data) {
+    private byte[] aad(String key) {
+        return Crypto.hashWithDomain("HC-PDC-AAD-v1", utf8(collectionId), utf8(key));
+    }
+
+    private byte[] encrypt(String key, byte[] data, SecretKey k) {
         try {
-            Cipher cipher = Cipher.getInstance("AES/ECB/PKCS5Padding");
-            cipher.init(Cipher.ENCRYPT_MODE, collectionKey);
-            return cipher.doFinal(data);
+            byte[] iv = PrivateDataVault.randomBytes(IV_BYTES);
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.ENCRYPT_MODE, k, new GCMParameterSpec(TAG_BITS, iv));
+            cipher.updateAAD(aad(key));
+            byte[] ct = cipher.doFinal(data);
+            byte[] out = new byte[IV_BYTES + ct.length];
+            System.arraycopy(iv, 0, out, 0, IV_BYTES);
+            System.arraycopy(ct, 0, out, IV_BYTES, ct.length);
+            return out;
         } catch (Exception e) {
             throw new RuntimeException("Encryption failed", e);
         }
     }
 
-    private byte[] decrypt(byte[] encrypted) {
+    private byte[] decrypt(String key, byte[] encrypted, SecretKey k) {
         try {
-            Cipher cipher = Cipher.getInstance("AES/ECB/PKCS5Padding");
-            cipher.init(Cipher.DECRYPT_MODE, collectionKey);
-            return cipher.doFinal(encrypted);
+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.DECRYPT_MODE, k, new GCMParameterSpec(TAG_BITS, encrypted, 0, IV_BYTES));
+            cipher.updateAAD(aad(key));
+            return cipher.doFinal(encrypted, IV_BYTES, encrypted.length - IV_BYTES);
         } catch (Exception e) {
             throw new RuntimeException("Decryption failed", e);
         }
     }
 
-    private static SecretKey generateCollectionKey() {
-        try {
-            KeyGenerator keyGen = KeyGenerator.getInstance("AES");
-            keyGen.init(256, RANDOM);
-            return keyGen.generateKey();
-        } catch (Exception e) {
-            throw new RuntimeException("Key generation failed", e);
-        }
+    private static byte[] utf8(String s) {
+        return s == null ? new byte[0] : s.getBytes(StandardCharsets.UTF_8);
     }
 
     /**
-     * Export collection key (for sharing with new members)
+     * Export collection key (for sharing with new members, out of band)
      * Only authorized members can export
      */
     public byte[] exportKey(String caller) {
         if (!isAuthorized(caller)) {
             throw new SecurityException("Caller not authorized to export key");
         }
-        return collectionKey.getEncoded();
+        return vault.key(collectionId).getEncoded();
     }
 
     /**
-     * Create collection from existing key
+     * Create collection from existing key (a member's node importing a shared key)
      */
     public static PrivateDataCollection fromKey(
             String collectionId,
             List<String> authorizedMembers,
             byte[] keyBytes) {
-        PrivateDataCollection collection = new PrivateDataCollection(collectionId, authorizedMembers);
-        // Replace generated key with provided key
-        try {
-            java.lang.reflect.Field keyField = PrivateDataCollection.class.getDeclaredField("collectionKey");
-            keyField.setAccessible(true);
-            SecretKey key = new SecretKeySpec(keyBytes, "AES");
-            keyField.set(collection, key);
-        } catch (Exception e) {
-            throw new RuntimeException("Failed to set collection key", e);
-        }
-        return collection;
+        PrivateDataVault.NODE.importKey(collectionId, keyBytes);
+        return new PrivateDataCollection(collectionId, authorizedMembers);
     }
 
+    /** [HC-179] From replicated state: members and commitments only (the key is node-local). */
     public static PrivateDataCollection fromState(
             String collectionId,
             List<String> authorizedMembers,
-            byte[] keyBytes,
-            Map<String, byte[]> privateData,
             Map<String, byte[]> publicHashes) {
-        PrivateDataCollection collection = fromKey(collectionId, authorizedMembers, keyBytes);
-        collection.privateData.putAll(privateData);
+        PrivateDataCollection collection = new PrivateDataCollection(collectionId, authorizedMembers);
         collection.publicHashes.putAll(publicHashes);
         return collection;
     }
 
-    public Map<String, String> exportPrivateDataBase64() {
-        Map<String, String> exported = new HashMap<>();
-        for (Map.Entry<String, byte[]> entry : privateData.entrySet()) {
-            exported.put(entry.getKey(), Base64.getEncoder().encodeToString(entry.getValue()));
-        }
-        return exported;
-    }
-
+    /** On-chain commitments, sorted by key (deterministic state). */
     public Map<String, String> exportPublicHashesBase64() {
-        Map<String, String> exported = new HashMap<>();
+        Map<String, String> exported = new TreeMap<>();
         for (Map.Entry<String, byte[]> entry : publicHashes.entrySet()) {
             exported.put(entry.getKey(), Base64.getEncoder().encodeToString(entry.getValue()));
         }
         return exported;
-    }
-
-    public byte[] exportCollectionKeyRaw() {
-        return collectionKey.getEncoded();
     }
 
     /**
@@ -295,7 +304,7 @@ public class PrivateDataCollection {
         Map<String, Object> stats = new HashMap<>();
         stats.put("collectionId", collectionId);
         stats.put("authorizedMembers", authorizedMembers.size());
-        stats.put("dataItems", privateData.size());
+        stats.put("dataItems", publicHashes.size());
         return stats;
     }
 }

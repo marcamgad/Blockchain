@@ -133,16 +133,18 @@ public class PrivateDataManager {
         return stats;
     }
 
+    /**
+     * [HC-179] The replicated part only: members and salted commitments, sorted. The collection key
+     * and the ciphertexts used to be written here, i.e. into every state, snapshot and checkpoint.
+     */
     public Map<String, Object> toJSON() {
-        Map<String, Object> json = new HashMap<>();
-        Map<String, Object> serializedCollections = new HashMap<>();
+        Map<String, Object> json = new TreeMap<>();
+        Map<String, Object> serializedCollections = new TreeMap<>();
 
         for (Map.Entry<String, PrivateDataCollection> entry : collections.entrySet()) {
             PrivateDataCollection collection = entry.getValue();
-            Map<String, Object> collectionJson = new HashMap<>();
+            Map<String, Object> collectionJson = new TreeMap<>();
             collectionJson.put("authorizedMembers", collection.getAuthorizedMembers());
-            collectionJson.put("collectionKey", Base64.getEncoder().encodeToString(collection.exportCollectionKeyRaw()));
-            collectionJson.put("privateData", collection.exportPrivateDataBase64());
             collectionJson.put("publicHashes", collection.exportPublicHashesBase64());
             serializedCollections.put(entry.getKey(), collectionJson);
         }
@@ -166,27 +168,13 @@ public class PrivateDataManager {
         for (Map.Entry<String, Object> entry : serializedCollections.entrySet()) {
             Map<String, Object> collectionJson = (Map<String, Object>) entry.getValue();
             List<String> authorizedMembers = (List<String>) collectionJson.getOrDefault("authorizedMembers", Collections.emptyList());
-            byte[] keyBytes = Base64.getDecoder().decode((String) collectionJson.get("collectionKey"));
-
-            Map<String, byte[]> privateData = new HashMap<>();
-            Map<String, Object> privateDataRaw = (Map<String, Object>) collectionJson.getOrDefault("privateData", Collections.emptyMap());
-            for (Map.Entry<String, Object> pd : privateDataRaw.entrySet()) {
-                privateData.put(pd.getKey(), Base64.getDecoder().decode((String) pd.getValue()));
-            }
-
             Map<String, byte[]> publicHashes = new HashMap<>();
             Map<String, Object> publicHashesRaw = (Map<String, Object>) collectionJson.getOrDefault("publicHashes", Collections.emptyMap());
             for (Map.Entry<String, Object> ph : publicHashesRaw.entrySet()) {
                 publicHashes.put(ph.getKey(), Base64.getDecoder().decode((String) ph.getValue()));
             }
-
-            PrivateDataCollection collection = PrivateDataCollection.fromState(
-                    entry.getKey(),
-                    authorizedMembers,
-                    keyBytes,
-                    privateData,
-                    publicHashes);
-            manager.collections.put(entry.getKey(), collection);
+            manager.collections.put(entry.getKey(),
+                    PrivateDataCollection.fromState(entry.getKey(), authorizedMembers, publicHashes));
         }
 
         return manager;
