@@ -74,6 +74,7 @@ EOF
       IS_SEED: "false"
       SEED_PEER: "v1:6001"
       P2P_PORT: "6001"
+      P2P_ADVERTISED_HOST: gw
       API_PORT: "8080"
       STORAGE_PATH: /app/data
       MQTT_BROKER_URL: tcp://mqtt:1883

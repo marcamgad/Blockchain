@@ -81,8 +81,85 @@ public class PeerNode implements PBFTConsensus.PBFTMessenger {
     void recordCandidate(String id, String address, int port, boolean firstHand) {
         if (id == null || address == null || port <= 0 || port > 65535) return;
         if (!isAuthorisedPeer(id)) return;
-        if (!firstHand && (discoveredPeers.containsKey(id) || peerManager.getPeer(id) != null)) return;
+        // [HC-139] an unsigned address from a third party is never used: only the node itself (a
+        // self-signed record, acceptSignedAddress) or a direct connection can say where it is
+        if (!firstHand) return;
+        if (signedAddresses.containsKey(id)) return;   // the node's own signed announcement wins
         discoveredPeers.put(id, address + ":" + port);
+    }
+
+    // ── [HC-139] self-signed address records ─────────────────────────────────
+
+    /** [HC-139] host announced in this node's signed address record (Config.P2P_ADVERTISED_HOST). */
+    private volatile String advertisedHost = Config.P2P_ADVERTISED_HOST;
+
+    public void setAdvertisedHost(String host) {
+        this.advertisedHost = host;
+    }
+
+    /** A signed record is accepted at most this far ahead of the local clock. */
+    static final long ADDRESS_MAX_FUTURE_MS = 10 * 60_000L;
+
+    /** id -> the newest valid self-signed address record seen for it (relayed as received). */
+    private final Map<String, Map<String, Object>> signedAddresses = java.util.Collections.synchronizedMap(
+            new java.util.LinkedHashMap<String, Map<String, Object>>(16, 0.75f, false) {
+                @Override protected boolean removeEldestEntry(Map.Entry<String, Map<String, Object>> e) {
+                    return size() > MAX_DISCOVERED_PEERS;
+                }
+            });
+
+    static byte[] addressDigest(String id, String host, int port, long ts) {
+        return Crypto.hashWithDomain("HC-P2P-ADDR-v1",
+                java.nio.ByteBuffer.allocate(4).putInt(Config.NETWORK_ID).array(),
+                id.getBytes(StandardCharsets.UTF_8), host.getBytes(StandardCharsets.UTF_8),
+                java.nio.ByteBuffer.allocate(4).putInt(port).array(),
+                java.nio.ByteBuffer.allocate(8).putLong(ts).array());
+    }
+
+    /** The record a node announces about itself: host, port, time, its key and its signature. */
+    public static Map<String, Object> signedAddress(java.math.BigInteger key, String host, int port, long ts) {
+        byte[] pub = Crypto.derivePublicKey(key);
+        String id = Crypto.deriveAddress(pub);
+        Map<String, Object> r = new LinkedHashMap<>();
+        r.put("id", id);
+        r.put("address", host);
+        r.put("port", port);
+        r.put("ts", ts);
+        r.put("pub", HexUtils.encode(pub));
+        r.put("addrSig", HexUtils.encode(Crypto.sign(addressDigest(id, host, port, ts), key)));
+        return r;
+    }
+
+    /**
+     * Accepts a self-signed address record from anyone (it is relayed): the key must be the id's
+     * own key, the signature valid, the time not far ahead, and newer than the one already held.
+     */
+    boolean acceptSignedAddress(Map<String, Object> r) {
+        try {
+            if (!(r.get("id") instanceof String) || !(r.get("address") instanceof String)
+                    || !(r.get("port") instanceof Number) || !(r.get("ts") instanceof Number)
+                    || !(r.get("pub") instanceof String) || !(r.get("addrSig") instanceof String)) return false;
+            String id = (String) r.get("id"), host = (String) r.get("address");
+            int port = ((Number) r.get("port")).intValue();
+            long ts = ((Number) r.get("ts")).longValue();
+            if (id.equals(localAddress) || !isAuthorisedPeer(id)) return false;
+            if (host.isEmpty() || host.length() > 253 || port <= 0 || port > 65535) return false;
+            if (ts > System.currentTimeMillis() + ADDRESS_MAX_FUTURE_MS) return false;
+            byte[] pub = HexUtils.decode((String) r.get("pub"));
+            if (!id.equals(Crypto.deriveAddress(pub))) return false;
+            if (!Crypto.verify(addressDigest(id, host, port, ts), HexUtils.decode((String) r.get("addrSig")), pub)) return false;
+            synchronized (signedAddresses) {
+                Map<String, Object> held = signedAddresses.get(id);
+                if (held != null && ((Number) held.get("ts")).longValue() >= ts) return false;
+                Map<String, Object> copy = new LinkedHashMap<>();
+                for (String k : new String[]{"id", "address", "port", "ts", "pub", "addrSig"}) copy.put(k, r.get(k));
+                signedAddresses.put(id, copy);
+            }
+            discoveredPeers.put(id, host + ":" + port);
+            return true;
+        } catch (Exception malformed) {
+            return false;
+        }
     }
 
     /** Discovered peer candidates (id -> host:port), e.g. for an operator or a future dialer. */
@@ -369,6 +446,7 @@ public class PeerNode implements PBFTConsensus.PBFTMessenger {
                         if (p.get("height") instanceof Number) recordPeerHeight(id, ((Number) p.get("height")).longValue());
                         // [HC-084] a directly connected peer tells us the port it listens on; the
                         // socket only shows its ephemeral outgoing port for inbound connections
+                        if (p.get("addrSig") != null) acceptSignedAddress(p);   // [HC-139] its own record
                         PeerManager.PeerInfo info = peerManager.getPeer(id);
                         if (info != null && p.get("port") instanceof Number) {
                             info.setListenPort(((Number) p.get("port")).intValue());
@@ -377,14 +455,13 @@ public class PeerNode implements PBFTConsensus.PBFTMessenger {
                         }
                         continue;
                     }
-                    String addr = (String) p.get("address");
-                    int port = ((Number) p.get("port")).intValue();
                     // [HC-045] Discovered peers are only CANDIDATES. They used to be inserted into the
                     // gossip peer table without any connection: they filled its 50 slots (so real
                     // authenticated peers could no longer be added) and were picked as gossip
                     // targets that silently dropped every message.
+                    // [HC-139] about a third party, only that party's own signed record counts
                     if (id != null && !id.equals(localAddress)) {
-                        recordCandidate(id, addr, port);
+                        acceptSignedAddress(p);
                     }
                 }
             } catch (Exception e) {
@@ -653,18 +730,24 @@ public class PeerNode implements PBFTConsensus.PBFTMessenger {
             self.put("port", port);                        // [HC-084] and our listening port
             // [HC-084] the gossip id is hash(sender, type, payload): without a timestamp an
             // unchanged list (same height, e.g. on a stalled chain) is dropped as already seen
-            self.put("ts", System.currentTimeMillis());
+            long now = System.currentTimeMillis();
+            self.put("ts", now);
+            if (advertisedHost != null && !advertisedHost.isBlank()) {
+                // [HC-139] where to reach this node, signed with its key so that peers can relay it
+                Map<String, Object> signed = signedAddress(privateKey, advertisedHost.trim(), port, now);
+                self.put("address", signed.get("address"));
+                self.put("pub", signed.get("pub"));
+                self.put("addrSig", signed.get("addrSig"));
+            }
             list.add(self);
-            for (PeerManager.PeerInfo p : peerManager.getTopPeers(10)) {
-                // [HC-084] advertise only a port the peer announced as its listening port; for an
-                // inbound connection getPort() is the peer's ephemeral outgoing port
-                int listen = p.getListenPort();
-                if (listen <= 0) continue;
-                Map<String, Object> map = new HashMap<>();
-                map.put("id", p.getId());
-                map.put("address", p.getAddress());
-                map.put("port", listen);
-                list.add(map);
+            // [HC-139] about other nodes, relay only their own signed records: an address this node
+            // merely observed is not something its receivers can verify (it was, so any peer could
+            // point every node at a wrong or internal host)
+            List<Map<String, Object>> relayed;
+            synchronized (signedAddresses) { relayed = new ArrayList<>(signedAddresses.values()); }
+            for (Map<String, Object> r : relayed) {
+                if (list.size() > 10) break;
+                list.add(r);
             }
             byte[] payload = new ObjectMapper().writeValueAsBytes(list);
             P2PMessage msg = P2PMessage.create(localAddress, privateKey, P2PMessage.Type.PEER_DISCOVERY, payload);
@@ -1549,6 +1632,11 @@ public class PeerNode implements PBFTConsensus.PBFTMessenger {
      * quorum. The handshake still decides who is admitted.
      */
     public void maintainMesh(long periodMs) {
+        if (advertisedHost == null || advertisedHost.isBlank()) {
+            // [HC-139] peers relay only self-signed addresses: without one, only nodes that connect
+            // to this node directly can learn where it is
+            log.warn("[P2P] P2P_ADVERTISED_HOST is not set: other nodes can reach this node only after it dials them");
+        }
         peerSyncScheduler.scheduleWithFixedDelay(() -> {
             try {
                 int dialled = 0;

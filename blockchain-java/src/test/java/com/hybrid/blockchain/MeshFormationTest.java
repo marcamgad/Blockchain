@@ -68,6 +68,8 @@ class MeshFormationTest {
             PeerNode b = new PeerNode(9063, fb.getBlockchain(),
                     new PBFTConsensus(validators, k[2].getAddress(), k[2].getPrivateKey()), k[2].getPrivateKey(), p256(), ca);
             for (ChainFixture f : new ChainFixture[]{fs, fa, fb}) f.getBlockchain().init();   // genesis
+            // [HC-139] peers relay only self-signed addresses, so each node announces where it listens
+            for (PeerNode n : new PeerNode[]{seed, a, b}) n.setAdvertisedHost("127.0.0.1");
             try {
                 seed.start();
                 a.start();

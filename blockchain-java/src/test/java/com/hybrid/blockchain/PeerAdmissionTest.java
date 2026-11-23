@@ -51,26 +51,39 @@ class PeerAdmissionTest {
             PeerNode node = new PeerNode(0, Mockito.mock(Blockchain.class), consensus, a.getPrivateKey());
             java.util.List<Map<String, Object>> list = new java.util.ArrayList<>();
             for (int i = 0; i < 100; i++) list.add(Map.of("id", "fake-" + i, "address", "10.9.0." + (i % 250), "port", 6001));
-            list.add(Map.of("id", c.getAddress(), "address", "10.9.1.3", "port", 6001));   // a real validator
+            // [HC-139] an unsigned third-party address, even for a real validator, is not used: any peer
+            // could point every node at a wrong or internal host (before, it filled an empty slot)
+            list.add(Map.of("id", d.getAddress(), "address", "10.66.6.6", "port", 6001));
+            long now = System.currentTimeMillis();
+            list.add(PeerNode.signedAddress(c.getPrivateKey(), "v3", 6001, now));   // c's own signed record, relayed by b
             byte[] payload = new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsBytes(list);
             node.getGossipEngine().onMessageReceived(com.hybrid.blockchain.p2p.P2PMessage.create(
                     b.getAddress(), b.getPrivateKey(), com.hybrid.blockchain.p2p.P2PMessage.Type.PEER_DISCOVERY, payload), b.getAddress());
             assertThat(node.getPeerManager().getPeerCount()).as("gossip table untouched").isZero();
-            // [HC-139] only ids this node would admit become dial candidates
+            // [HC-139] only ids this node would admit, and only by their own signature, become dial candidates
             assertThat(node.getDiscoveredPeers()).containsOnlyKeys(c.getAddress());
+            assertThat(node.getDiscoveredPeers().get(c.getAddress())).isEqualTo("v3:6001");
 
-            // [HC-139] a third party cannot replace a known address
-            list = new java.util.ArrayList<>(java.util.List.of(Map.of("id", c.getAddress(), "address", "10.66.6.6", "port", 6001)));
+            // [HC-139] a third party cannot replace it: a forged record (d's key), an altered address, an older record
+            Map<String, Object> forged = new LinkedHashMap<>(PeerNode.signedAddress(d.getPrivateKey(), "10.66.6.6", 6001, now + 1));
+            forged.put("id", c.getAddress());
+            Map<String, Object> altered = new LinkedHashMap<>(PeerNode.signedAddress(c.getPrivateKey(), "v3", 6001, now + 2));
+            altered.put("address", "10.66.6.6");
+            list = new java.util.ArrayList<>(java.util.List.of(forged, altered,
+                    PeerNode.signedAddress(c.getPrivateKey(), "old-host", 6001, now - 1000)));
             payload = new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsBytes(list);
             node.getGossipEngine().onMessageReceived(com.hybrid.blockchain.p2p.P2PMessage.create(
                     d.getAddress(), d.getPrivateKey(), com.hybrid.blockchain.p2p.P2PMessage.Type.PEER_DISCOVERY, payload), d.getAddress());
-            assertThat(node.getDiscoveredPeers().get(c.getAddress())).isEqualTo("10.9.1.3:6001");
+            assertThat(node.getDiscoveredPeers().get(c.getAddress())).isEqualTo("v3:6001");
+            // c itself moves: its newer signed record replaces the old one, whoever relays it
+            assertThat(node.acceptSignedAddress(PeerNode.signedAddress(c.getPrivateKey(), "v3-new", 6002, now + 5))).isTrue();
+            assertThat(node.getDiscoveredPeers().get(c.getAddress())).isEqualTo("v3-new:6002");
 
             // [HC-045] the candidate list stays bounded where non-validators are admitted (observers)
             System.setProperty("ALLOW_OBSERVER_PEERS", "true");
             try {
                 list = new java.util.ArrayList<>();
-                for (int i = 0; i < 100; i++) list.add(Map.of("id", "obs-" + i, "address", "10.9.2." + (i % 250), "port", 6001));
+                for (int i = 0; i < 100; i++) list.add(PeerNode.signedAddress(new TestKeyPair(53100 + i).getPrivateKey(), "10.9.2." + (i % 250), 6001, now));
                 payload = new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsBytes(list);
                 node.getGossipEngine().onMessageReceived(com.hybrid.blockchain.p2p.P2PMessage.create(
                         b.getAddress(), b.getPrivateKey(), com.hybrid.blockchain.p2p.P2PMessage.Type.PEER_DISCOVERY, payload), b.getAddress());

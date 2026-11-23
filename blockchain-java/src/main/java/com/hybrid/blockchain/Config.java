@@ -253,6 +253,12 @@ public final class Config {
     public static String NODE_ID = getEnv("NODE_ID", "node-" + System.currentTimeMillis());
     public static final boolean IS_SEED = getBooleanEnv("IS_SEED", false);
     public static final String SEED_PEER = getEnv("SEED_PEER", null);
+    /**
+     * [HC-139] The host other nodes should dial to reach this one (DNS name or IP). It is announced in
+     * a record signed with the node key, and only such self-signed records are accepted from third
+     * parties. Unset: other nodes learn this node's address only from a direct connection.
+     */
+    public static final String P2P_ADVERTISED_HOST = getEnv("P2P_ADVERTISED_HOST", null);
     public static final String STORAGE_PATH = getEnv("STORAGE_PATH", "./data");
     public static final boolean PRINT_STATS = true;
 

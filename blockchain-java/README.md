@@ -265,7 +265,7 @@ All P2P messages are serialized via a custom binary protocol to minimize overhea
 
 ### Peer Discovery
 1. **Bootstrap**: Nodes connect to hardcoded `SEED_PEER` nodes.
-2. **Peering**: Nodes exchange lists of active peers via `PEER_EXCHANGE` messages.
+2. **Peering**: Nodes exchange peer lists. A node is announced only by a record it signed itself (`P2P_ADVERTISED_HOST` + its P2P port); an address a third party merely observed is never used. A node without `P2P_ADVERTISED_HOST` can be reached only after it dials the others.
 3. **Reputation**: Nodes track `PeerScore`. If a peer sends invalid blocks or malformed packets, its score is decremented. Below -50.0, the peer is **BANNED**.
 
 ---

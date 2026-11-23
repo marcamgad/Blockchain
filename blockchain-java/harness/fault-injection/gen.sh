@@ -60,6 +60,7 @@ fi
       IS_SEED: "$seed"
       SEED_PEER: "$([[ $i -eq 1 ]] && echo '' || echo 'v1:6001')"
       P2P_PORT: "6001"
+      P2P_ADVERTISED_HOST: v$i
       API_PORT: "8080"
       STORAGE_PATH: /app/data
       FAKETIME: \${V${i}_FAKETIME:-}

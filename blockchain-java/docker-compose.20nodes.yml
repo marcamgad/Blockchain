@@ -44,6 +44,7 @@ services:
       NODE_NAME: node-seed
       IS_SEED: "true"
       SEED_PEER: ""
+      P2P_ADVERTISED_HOST: node-seed
       NODE_PRIVATE_KEY: ${NODE_SEED_PRIVATE_KEY}
     ports:
       - "8000:8000"
@@ -64,6 +65,7 @@ services:
       NODE_NAME: validator-1
       IS_SEED: "false"
       SEED_PEER: node-seed:6001
+      P2P_ADVERTISED_HOST: validator-1
       NODE_PRIVATE_KEY: ${NODE_VALIDATOR_1_PRIVATE_KEY}
     ports:
       - "8001:8000"
@@ -87,6 +89,7 @@ services:
       NODE_NAME: validator-2
       IS_SEED: "false"
       SEED_PEER: node-seed:6001
+      P2P_ADVERTISED_HOST: validator-2
       NODE_PRIVATE_KEY: ${NODE_VALIDATOR_2_PRIVATE_KEY}
     ports:
       - "8002:8000"
@@ -110,6 +113,7 @@ services:
       NODE_NAME: validator-3
       IS_SEED: "false"
       SEED_PEER: node-seed:6001
+      P2P_ADVERTISED_HOST: validator-3
       NODE_PRIVATE_KEY: ${NODE_VALIDATOR_3_PRIVATE_KEY}
     ports:
       - "8003:8000"
@@ -133,6 +137,7 @@ services:
       NODE_NAME: validator-4
       IS_SEED: "false"
       SEED_PEER: node-seed:6001
+      P2P_ADVERTISED_HOST: validator-4
       NODE_PRIVATE_KEY: ${NODE_VALIDATOR_4_PRIVATE_KEY}
     ports:
       - "8004:8000"
@@ -156,6 +161,7 @@ services:
       NODE_NAME: node-1
       IS_SEED: "false"
       SEED_PEER: node-seed:6001
+      P2P_ADVERTISED_HOST: node-1
       NODE_PRIVATE_KEY: ${NODE_PEER_1_PRIVATE_KEY}
     ports:
       - "8005:8000"
@@ -185,6 +191,7 @@ services:
       NODE_NAME: node-2
       IS_SEED: "false"
       SEED_PEER: node-seed:6001
+      P2P_ADVERTISED_HOST: node-2
       NODE_PRIVATE_KEY: ${NODE_PEER_2_PRIVATE_KEY}
     ports:
       - "8006:8000"
@@ -214,6 +221,7 @@ services:
       NODE_NAME: node-3
       IS_SEED: "false"
       SEED_PEER: node-seed:6001
+      P2P_ADVERTISED_HOST: node-3
       NODE_PRIVATE_KEY: ${NODE_PEER_3_PRIVATE_KEY}
     ports:
       - "8007:8000"
@@ -243,6 +251,7 @@ services:
       NODE_NAME: node-4
       IS_SEED: "false"
       SEED_PEER: node-seed:6001
+      P2P_ADVERTISED_HOST: node-4
       NODE_PRIVATE_KEY: ${NODE_PEER_4_PRIVATE_KEY}
     ports:
       - "8008:8000"
@@ -272,6 +281,7 @@ services:
       NODE_NAME: node-5
       IS_SEED: "false"
       SEED_PEER: node-seed:6001
+      P2P_ADVERTISED_HOST: node-5
       NODE_PRIVATE_KEY: ${NODE_PEER_5_PRIVATE_KEY}
     ports:
       - "8009:8000"
@@ -301,6 +311,7 @@ services:
       NODE_NAME: node-6
       IS_SEED: "false"
       SEED_PEER: node-seed:6001
+      P2P_ADVERTISED_HOST: node-6
       NODE_PRIVATE_KEY: ${NODE_PEER_6_PRIVATE_KEY}
     ports:
       - "8010:8000"
@@ -330,6 +341,7 @@ services:
       NODE_NAME: node-7
       IS_SEED: "false"
       SEED_PEER: node-seed:6001
+      P2P_ADVERTISED_HOST: node-7
       NODE_PRIVATE_KEY: ${NODE_PEER_7_PRIVATE_KEY}
     ports:
       - "8011:8000"
@@ -359,6 +371,7 @@ services:
       NODE_NAME: node-8
       IS_SEED: "false"
       SEED_PEER: node-seed:6001
+      P2P_ADVERTISED_HOST: node-8
       NODE_PRIVATE_KEY: ${NODE_PEER_8_PRIVATE_KEY}
     ports:
       - "8012:8000"
@@ -388,6 +401,7 @@ services:
       NODE_NAME: node-9
       IS_SEED: "false"
       SEED_PEER: node-seed:6001
+      P2P_ADVERTISED_HOST: node-9
       NODE_PRIVATE_KEY: ${NODE_PEER_9_PRIVATE_KEY}
     ports:
       - "8013:8000"
@@ -417,6 +431,7 @@ services:
       NODE_NAME: node-10
       IS_SEED: "false"
       SEED_PEER: node-seed:6001
+      P2P_ADVERTISED_HOST: node-10
       NODE_PRIVATE_KEY: ${NODE_PEER_10_PRIVATE_KEY}
     ports:
       - "8014:8000"
@@ -446,6 +461,7 @@ services:
       NODE_NAME: node-11
       IS_SEED: "false"
       SEED_PEER: node-seed:6001
+      P2P_ADVERTISED_HOST: node-11
       NODE_PRIVATE_KEY: ${NODE_PEER_11_PRIVATE_KEY}
     ports:
       - "8015:8000"
@@ -475,6 +491,7 @@ services:
       NODE_NAME: node-12
       IS_SEED: "false"
       SEED_PEER: node-seed:6001
+      P2P_ADVERTISED_HOST: node-12
       NODE_PRIVATE_KEY: ${NODE_PEER_12_PRIVATE_KEY}
     ports:
       - "8016:8000"
@@ -504,6 +521,7 @@ services:
       NODE_NAME: node-13
       IS_SEED: "false"
       SEED_PEER: node-seed:6001
+      P2P_ADVERTISED_HOST: node-13
       NODE_PRIVATE_KEY: ${NODE_PEER_13_PRIVATE_KEY}
     ports:
       - "8017:8000"
@@ -533,6 +551,7 @@ services:
       NODE_NAME: node-14
       IS_SEED: "false"
       SEED_PEER: node-seed:6001
+      P2P_ADVERTISED_HOST: node-14
       NODE_PRIVATE_KEY: ${NODE_PEER_14_PRIVATE_KEY}
     ports:
       - "8018:8000"
@@ -562,6 +581,7 @@ services:
       NODE_NAME: node-15
       IS_SEED: "false"
       SEED_PEER: node-seed:6001
+      P2P_ADVERTISED_HOST: node-15
       NODE_PRIVATE_KEY: ${NODE_PEER_15_PRIVATE_KEY}
       MAX_BLOCKS: 50
     ports:

@@ -297,6 +297,7 @@ services:
       - NODE_PRIVATE_KEY=<from scripts/generate_keys.sh>
       - IS_SEED=false
       - SEED_PEER=192.168.1.10:6001  # ← Change this to seed node IP
+      - P2P_ADVERTISED_HOST=192.168.1.11  # ← this node's own reachable IP or DNS name (signed announcement)
       - API_PORT=8000
       - P2P_PORT=6001
       - STORAGE_PATH=/app/data
