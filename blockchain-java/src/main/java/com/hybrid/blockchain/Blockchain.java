@@ -900,6 +900,12 @@ public class Blockchain {
             long baseFee = feeMarket.getCurrentBaseFee(storage);
             if (tx.getFee() < baseFee)
                 throw new Exception("Fee " + tx.getFee() + " below baseFee " + baseFee);
+            // [HC-145] the fee grows with the data carried
+            int dataBytes = tx.getData() == null ? 0 : tx.getData().length;
+            long minFee = minimumFee(baseFee, dataBytes);
+            long nextHeight = chain.isEmpty() ? 0 : getHeight() + 1;
+            if (nextHeight >= Config.SIZE_FEE_ACTIVATION_HEIGHT && tx.getFee() < minFee)
+                throw new Exception("Fee " + tx.getFee() + " below " + minFee + " for its size (" + dataBytes + " bytes of data)");
             if (state.getBalance(tx.getFrom()) < tx.getFee())
                 throw new Exception("Insufficient native balance for fee");
         }
@@ -1773,7 +1779,18 @@ public class Blockchain {
                     targetState.debit(tx.getFrom(), tx.getFee());
                     targetState.incrementNonce(tx.getFrom());
                 }
-                processIoTTransactionWithState(targetState, tx, blockIndex, timestamp);
+                if (blockIndex >= Config.CHARGED_IOT_FAILURE_ACTIVATION_HEIGHT) {
+                    // [HC-145] a failed action is undone on its device and charged (fee and nonce above)
+                    Runnable undo = targetState.getLifecycleManager().checkpointDevice(iotDeviceId(tx));
+                    try {
+                        processIoTTransactionWithState(targetState, tx, blockIndex, timestamp);
+                    } catch (Exception failed) {
+                        undo.run();
+                        throw new ChargedFailureException(failed.getMessage(), failed);
+                    }
+                } else {
+                    processIoTTransactionWithState(targetState, tx, blockIndex, timestamp);
+                }
                 return new ExecutionResult(0, null, null, transactionEvents);
             case MINT:
                 targetState.credit(tx.getTo(), tx.getAmount());
@@ -2181,10 +2198,26 @@ public class Blockchain {
     // block for each one. Its fee and nonce are now charged and it is included with a FAILED receipt.
     // Only for operations that change nothing before they fail (every token operation checks first),
     // so the charged state is exactly "fee and nonce". IOT_MANAGEMENT can change lifecycle state
-    // before an action fails, so it keeps the old rule.
+    // before an action fails: its device is checkpointed and restored (CHARGED_IOT_FAILURE_ACTIVATION_HEIGHT).
 
     private interface StateAction {
         void run() throws Exception;
+    }
+
+    /** [HC-145] base fee + FEE_PER_KIB per started KiB of data beyond FREE_DATA_BYTES. */
+    public static long minimumFee(long baseFee, int dataBytes) {
+        long extra = Math.max(0, dataBytes - Config.FREE_DATA_BYTES);
+        return Math.addExact(baseFee, Math.multiplyExact((extra + 1023) / 1024, Config.FEE_PER_KIB));
+    }
+
+    /** The device an IOT_MANAGEMENT transaction acts on, or null if its data does not name one. */
+    private static String iotDeviceId(Transaction tx) {
+        try {
+            Object id = MAPPER.readValue(tx.getData(), Map.class).get("deviceId");
+            return id instanceof String ? (String) id : null;
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     private static boolean chargedTokenFailures(long blockIndex) {

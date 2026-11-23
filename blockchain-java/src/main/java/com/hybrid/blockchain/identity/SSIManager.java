@@ -230,6 +230,32 @@ public class SSIManager {
      * Revoke a DID
      */
     public void revokeDID(String did, String reason) {
+        revokeDIDInternal(did, reason);
+    }
+
+    /** [HC-145] Snapshot of one device's DID entries; the returned action restores them. */
+    public Runnable checkpointDevice(String deviceId) {
+        String did = deviceToDID.get(deviceId);
+        DecentralizedIdentifier doc = did == null ? null : didRegistry.get(did);
+        boolean revoked = did != null && revokedDIDs.contains(did);
+        Set<String> revokedBefore = new HashSet<>(revokedDIDs);
+        return () -> {
+            String now = deviceToDID.get(deviceId);
+            if (now != null && !now.equals(did)) {   // registered by the failed action
+                didRegistry.remove(now);
+                if (!revokedBefore.contains(now)) revokedDIDs.remove(now);
+            }
+            if (did == null) {
+                deviceToDID.remove(deviceId);
+            } else {
+                deviceToDID.put(deviceId, did);
+                if (doc != null) didRegistry.put(did, doc);
+                if (revoked) revokedDIDs.add(did); else revokedDIDs.remove(did);
+            }
+        };
+    }
+
+    private void revokeDIDInternal(String did, String reason) {
         DecentralizedIdentifier didDoc = resolveDID(did);
         revokedDIDs.add(did);
         deviceToDID.remove(didDoc.getDeviceId());

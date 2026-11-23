@@ -22,11 +22,12 @@ public final class EvidenceTransactions {
 
     public static Transaction build(PBFTConsensus.EquivocationEvidence ev, BigInteger reporterKey, KeyPair mldsa,
                                     long nonce, long fee) throws Exception {
+        byte[] data = new ObjectMapper().writeValueAsBytes(ev);
         return new Transaction.Builder()
                 .type(Transaction.Type.EQUIVOCATION_EVIDENCE)
                 .from(Crypto.deriveAddress(Crypto.derivePublicKey(reporterKey)))
-                .data(new ObjectMapper().writeValueAsBytes(ev))
-                .fee(fee)
+                .data(data)
+                .fee(Math.max(fee, com.hybrid.blockchain.Blockchain.minimumFee(fee, data.length)))   // [HC-145]
                 .nonce(nonce)
                 .signHybrid(reporterKey, Crypto.derivePublicKey(reporterKey), mldsa.getPrivate(), mldsa.getPublic());
     }

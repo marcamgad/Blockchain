@@ -630,6 +630,23 @@ public class DeviceLifecycleManager {
      * @return the DeviceRecord with an up-to-date reputation score
      * @throws IllegalArgumentException if the device is not found
      */
+    /**
+     * [HC-145] Snapshot of one device (its record and its DID): the returned action restores it, so
+     * a management action that fails half-way leaves nothing behind when it is charged. Actions
+     * change only their own device.
+     */
+    public Runnable checkpointDevice(String deviceId) {
+        if (deviceId == null) return () -> { };
+        DeviceRecord before = deviceRegistry.get(deviceId);
+        DeviceRecord copy = before == null ? null : before.cloneRecord();
+        Runnable ssiUndo = ssiManager == null ? () -> { } : ssiManager.checkpointDevice(deviceId);
+        return () -> {
+            if (copy == null) deviceRegistry.remove(deviceId);
+            else deviceRegistry.put(deviceId, copy.cloneRecord());
+            ssiUndo.run();
+        };
+    }
+
     public DeviceRecord getDeviceRecord(String deviceId) {
         if (deviceId == null) return null;
         DeviceRecord record = deviceRegistry.get(deviceId);

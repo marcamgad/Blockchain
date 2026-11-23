@@ -163,6 +163,21 @@ public final class Config {
      */
     public static final long CHARGED_TOKEN_FAILURE_ACTIVATION_HEIGHT = 0L;
 
+    /**
+     * [HC-145] From this height an IOT_MANAGEMENT action that fails in execution is a charged failure:
+     * its changes to the device are undone, fee and nonce stay paid, FAILED receipt. 0 = new networks.
+     */
+    public static final long CHARGED_IOT_FAILURE_ACTIVATION_HEIGHT = 0L;
+
+    /**
+     * [HC-145] From this height the minimum fee grows with the data a transaction carries: base fee +
+     * FEE_PER_KIB for every started KiB of data beyond FREE_DATA_BYTES. A 64 KiB payload paid the same
+     * flat fee as a 200-byte one. Protocol constants (they decide validity). 0 = new networks.
+     */
+    public static final long SIZE_FEE_ACTIVATION_HEIGHT = 0L;
+    public static final int FREE_DATA_BYTES = 1024;
+    public static final long FEE_PER_KIB = 1L;
+
     /** [HC-168] From this height an IOT_MANAGEMENT DECOMMISSION action executes (it was a no-op). 0 = new networks. */
     public static final long IOT_DECOMMISSION_ACTIVATION_HEIGHT = 0L;
 

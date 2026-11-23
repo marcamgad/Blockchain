@@ -256,9 +256,12 @@ class AuditRound3Test {
     void hc143_aFullHonestBlockPassesTheSizeCheck() throws Exception {
         try (LedgerPoCFixture f = new LedgerPoCFixture()) {
             TestKeyPair[] senders = {new TestKeyPair(14301), new TestKeyPair(14302)};
-            for (TestKeyPair s : senders) f.fund(s.getAddress());
-            long fee = Math.max(1, f.chain.getCurrentBaseFee());
             byte[] data = new byte[60_000];
+            // [HC-145] an honest sender pays the size fee for 60 KB of data (the flat base fee was enough before)
+            long fee = com.hybrid.blockchain.Blockchain.minimumFee(Math.max(1, f.chain.getCurrentBaseFee()), data.length);
+            for (TestKeyPair s : senders) {
+                while (f.chain.getState().getBalance(s.getAddress()) < 16 * fee) f.fund(s.getAddress());
+            }
             for (TestKeyPair s : senders) {
                 long nonce = f.chain.getNonce(s.getAddress());
                 for (int i = 0; i < 15; i++) {

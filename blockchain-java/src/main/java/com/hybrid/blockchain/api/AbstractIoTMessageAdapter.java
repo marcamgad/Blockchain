@@ -252,7 +252,7 @@ public abstract class AbstractIoTMessageAdapter implements IoTMessageAdapter {
                 .from(nodeAddr)
                 .to(deviceId)
                 .amount(0)
-                .fee(Math.max(1, blockchain.getCurrentBaseFee()))
+                .fee(Blockchain.minimumFee(Math.max(1, blockchain.getCurrentBaseFee()), payload.length))   // [HC-145]
                 .data(payload)
                 .nonce(nonce)
                 .sign(privKey, pubKey));

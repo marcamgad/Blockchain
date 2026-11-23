@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowable;
 
 /**
  * [HC-118] Found while testing the IoT ingress path: createBlock dropped a candidate whose execution
@@ -29,8 +30,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 class FailedCandidateTest {
 
     @Test
-    @DisplayName("a transaction that fails after its fee is charged does not stop block production")
-    void failedManagementTransactionIsDropped() throws Exception {
+    @DisplayName("[HC-145] a management transaction that fails in execution is charged and included, and blocks keep coming")
+    void failedManagementTransactionIsCharged() throws Exception {
         try (LedgerPoCFixture f = new LedgerPoCFixture()) {   // no trusted manufacturer: every PROVISION fails
             TestKeyPair owner = new TestKeyPair(11801), other = new TestKeyPair(11802);
             f.fund(owner.getAddress());
@@ -42,16 +43,23 @@ class FailedCandidateTest {
                             "manufacturerSignature", "00".repeat(64))))
                     .sign(owner.getPrivateKey(), owner.getPublicKey());
             f.chain.addTransaction(provision);
-            Transaction pay = LedgerPoCFixture.transfer(owner, other.getAddress(), 5, fee, f.chain.getNonce(owner.getAddress()) + 1);
+            long balanceBefore = f.chain.getState().getBalance(owner.getAddress());
 
             long h = f.chain.getHeight();
             Block b = f.propose();
             assertThat(f.chain.getHeight()).as("the block is valid").isEqualTo(h + 1);
-            assertThat(b.getTransactions()).noneMatch(t -> t.getId().equals(provision.getId()));
-            assertThat(f.chain.getMempool().toArray()).as("a tx that cannot execute leaves the mempool, or it would hold the owner's nonce")
-                    .noneMatch(t -> t.getId().equals(provision.getId()));
+            // [HC-145] it used to be dropped for free (fee and nonce untouched) while the leader paid a
+            // full re-simulation for it. Now it is a charged failure: included with a FAILED receipt.
+            assertThat(b.getTransactions()).anyMatch(t -> t.getId().equals(provision.getId()));
+            assertThat(f.chain.getStorage().loadReceipt(provision.getTxid()).getStatus()).isEqualTo(TransactionReceipt.STATUS_FAILED);
+            assertThat(f.chain.getNonce(owner.getAddress())).as("nonce charged").isEqualTo(provision.getNonce());
+            assertThat(f.chain.getState().getBalance(owner.getAddress())).as("fee charged").isEqualTo(balanceBefore - fee);
+            assertThat(f.chain.getMempool().toArray()).noneMatch(t -> t.getId().equals(provision.getId()));
+            assertThat(catchThrowable(() -> f.chain.getState().getLifecycleManager().getDeviceRecord("dev-x")))
+                    .as("no device was left behind").isNotNull();
 
-            // the failed PROVISION charged nothing: the owner's next nonce is unchanged and a transfer goes through
+            // the owner's next nonce follows the charged one, and a transfer goes through
+            Transaction pay = LedgerPoCFixture.transfer(owner, other.getAddress(), 5, fee, f.chain.getNonce(owner.getAddress()) + 1);
             f.chain.addTransaction(pay);
             f.propose();
             assertThat(f.chain.getState().getBalance(other.getAddress())).isEqualTo(5);
