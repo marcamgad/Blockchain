@@ -1089,6 +1089,17 @@ public class Blockchain {
      * transactions in execution order. Shared by {@link #applyBlockInternal} and
      * {@link #verifyExecution} (HC-140), so the pre-vote check and apply cannot drift apart.
      */
+    /**
+     * The order in which every node executes a block's transactions: MINT first, then by sender and
+     * nonce. [HC-190] createBlock simulates in this order too; it used to simulate in mempool (fee)
+     * order, so order-dependent transactions of two senders produced a state root no validator
+     * could reproduce.
+     */
+    static final java.util.Comparator<Transaction> APPLY_ORDER = java.util.Comparator
+            .comparingInt((Transaction tx) -> tx.getType() == Transaction.Type.MINT ? 0 : 1)
+            .thenComparing(tx -> tx.getFrom() == null ? "" : tx.getFrom())
+            .thenComparingLong(Transaction::getNonce);
+
     private java.util.List<Transaction> checkedSortedTransactions(Block block) throws Exception {
         // [HC-016] Supply rule: at most one MINT per block, paid to the block's proposer.
         int mintCount = 0;
@@ -1103,10 +1114,7 @@ public class Blockchain {
             throw new Exception("At most one MINT per block, got " + mintCount);
 
         java.util.List<Transaction> sortedTxs = new java.util.ArrayList<>(block.getTransactions());
-        sortedTxs.sort(java.util.Comparator
-                .comparingInt((Transaction tx) -> tx.getType() == Transaction.Type.MINT ? 0 : 1)
-                .thenComparing(tx -> tx.getFrom() == null ? "" : tx.getFrom())
-                .thenComparingLong(Transaction::getNonce));
+        sortedTxs.sort(APPLY_ORDER);
 
         java.util.Map<String, Long> expectedNonces = new java.util.LinkedHashMap<>();
         for (Transaction tx : sortedTxs) {
@@ -1584,7 +1592,8 @@ public class Blockchain {
         try {
             Block prev = getLatestBlock();
             int nextIndex = prev.getIndex() + 1;
-            List<Transaction> candidateTxs = mempool.getReadyTransactions(maxTx, state);
+            List<Transaction> candidateTxs = new ArrayList<>(mempool.getReadyTransactions(maxTx, state));
+            candidateTxs.sort(APPLY_ORDER);   // [HC-190] simulate in the order every node applies (the pool chose which, by fee)
             List<Transaction> txsToInclude = new ArrayList<>();
 
             // Miner reward simulation for post-state root calculation
