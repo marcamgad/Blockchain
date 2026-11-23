@@ -38,6 +38,12 @@ public class DecentralizedIdentifier {
     @JsonProperty("updated")
     private long updated;
 
+    /** [HC-169] transfers so far: part of the signed transfer digest, so an old transfer cannot be replayed */
+    // written only once non-zero: a DID that was never transferred keeps its encoding (and the state root)
+    @JsonProperty("transferSeq")
+    @com.fasterxml.jackson.annotation.JsonInclude(com.fasterxml.jackson.annotation.JsonInclude.Include.NON_DEFAULT)
+    private long transferSeq;
+
     // Default constructor for Jackson
     public DecentralizedIdentifier() {
         this.context = Arrays.asList("https://www.w3.org/ns/did/v1");
@@ -168,6 +174,17 @@ public class DecentralizedIdentifier {
 
     public long getUpdated() {
         return updated;
+    }
+
+    public long getTransferSeq() {
+        return transferSeq;
+    }
+
+    /** [HC-169] a transfer: new controller, next sequence number, deterministic time (the block's) */
+    void transferTo(String newController, long timestamp) {
+        this.controller = newController;
+        this.transferSeq++;
+        this.updated = timestamp;
     }
 
     public byte[] getPublicKey() {

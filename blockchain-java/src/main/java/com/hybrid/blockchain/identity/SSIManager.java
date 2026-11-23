@@ -39,6 +39,8 @@ public class SSIManager {
         this.deviceToDID.putAll(copy.deviceToDID);
         this.revokedDIDs.clear();
         this.revokedDIDs.addAll(copy.revokedDIDs);
+        this.delegationMap.clear();   // [HC-169] delegations are state too
+        this.delegationMap.putAll(copy.delegationMap);
     }
 
     public SSIManager() {
@@ -103,18 +105,31 @@ public class SSIManager {
      * Transfer ownership of a device with strict signature verification.
      */
     public void transferOwnership(String did, String newOwner, byte[] signature) {
-        DecentralizedIdentifier didDoc = resolveDID(did);
-        // Verification: Current owner must sign the intent to transfer
-        // [HC-040] Signed digest binds BOTH the DID and the new owner (domain-separated,
-        // length-prefixed). The old raw "transfer:<did>:<newOwner>" string was truncated to its
-        // first 32 bytes by ECDSA, so the signature never covered newOwner.
-        byte[] message = transferOwnershipDigest(did, newOwner);
+        // [HC-169] a transfer is authorised by the current controller, whose key the caller must
+        // supply (the controller is an address); see the overload. This form verified against the
+        // DID document's key, which is the DEVICE key, not the owner's.
+        throw new SecurityException("Ownership transfer of " + did + " needs the controller's public key");
+    }
 
-        if (!didDoc.verifySignature(message, signature)) {
+    /**
+     * [HC-169] Transfers {@code did} to {@code newOwner}. The current controller signs
+     * {@link #transferOwnershipDigest(String, String, long)} with the DID's transfer sequence number,
+     * so a signed transfer is valid once: before, the digest (did, newOwner) had no sequence, and
+     * once A->B and B->A had happened anyone could replay A->B. Use
+     * DeviceLifecycleManager.transferOwnership, which also moves the device record's owner.
+     */
+    public void transferOwnership(String did, String newOwner, byte[] controllerPublicKey, byte[] signature, long timestamp) {
+        DecentralizedIdentifier didDoc = resolveDID(did);
+        if (revokedDIDs.contains(did)) throw new IllegalStateException("DID is revoked: " + did);
+        if (newOwner == null || newOwner.isBlank()) throw new IllegalArgumentException("New owner missing");
+        if (controllerPublicKey == null || signature == null
+                || !com.hybrid.blockchain.Crypto.deriveAddress(controllerPublicKey).equals(didDoc.getController()))
+            throw new SecurityException("Transfer of " + did + " is not signed by its controller");
+        byte[] message = transferOwnershipDigest(did, newOwner, didDoc.getTransferSeq());
+        if (!com.hybrid.blockchain.Crypto.verify(message, signature, controllerPublicKey)) {
             throw new SecurityException("Invalid ownership transfer signature for " + did);
         }
-
-        didDoc.setController(newOwner);
+        didDoc.transferTo(newOwner, timestamp);
         log.info("[SSI] Transferred ownership of {} to {}", did, newOwner);
     }
 
@@ -312,6 +327,17 @@ public class SSIManager {
                 }
             }
 
+            // [HC-169] delegations were missing from toJSON/fromMap/restore: lost on every clone and
+            // restart, and not covered by the state root
+            if (json.containsKey("delegations")) {
+                Map<String, List<String>> d = mapper.convertValue(json.get("delegations"), new TypeReference<Map<String, List<String>>>() {});
+                for (Map.Entry<String, List<String>> e : d.entrySet()) {
+                    Set<String> set = ConcurrentHashMap.newKeySet();
+                    set.addAll(e.getValue());
+                    manager.delegationMap.put(e.getKey(), set);
+                }
+            }
+
             // Restore Revoked DIDs
             if (json.containsKey("revokedDIDs")) {
                 List<String> revoked = (List<String>) json.get("revokedDIDs");
@@ -347,6 +373,14 @@ public class SSIManager {
         // Revoked DIDs
         json.put("revokedDIDs", new ArrayList<>(new java.util.TreeSet<>(revokedDIDs)));   // [HC-090] sorted, not hash order
 
+        // [HC-169] delegations, sorted (master, then delegates)
+        Map<String, List<String>> delegations = new java.util.TreeMap<>();
+        for (Map.Entry<String, Set<String>> e : delegationMap.entrySet()) {
+            if (!e.getValue().isEmpty()) delegations.put(e.getKey(), new ArrayList<>(new java.util.TreeSet<>(e.getValue())));
+        }
+        // only when there is one: every existing state (none had a delegation) keeps its root
+        if (!delegations.isEmpty()) json.put("delegations", delegations);
+
         return json;
     }
 
@@ -364,12 +398,20 @@ public class SSIManager {
     }
 
     /** The digest a DID controller signs to transfer ownership of {@code did} to {@code newOwner}. */
+    /** The digest of a DID's first transfer (sequence 0). */
     public static byte[] transferOwnershipDigest(String did, String newOwner) {
-        return com.hybrid.blockchain.Crypto.hashWithDomain("HC-SSI-TRANSFER-v1", did, newOwner);
+        return transferOwnershipDigest(did, newOwner, 0);
     }
 
-    /** The digest a master DID signs to delegate to {@code delegateDid}. */
+    /** [HC-169] What the controller signs: network, DID, new owner and the DID's transfer sequence. */
+    public static byte[] transferOwnershipDigest(String did, String newOwner, long transferSeq) {
+        return com.hybrid.blockchain.Crypto.hashWithDomain("HC-SSI-TRANSFER-v2",
+                Integer.toString(com.hybrid.blockchain.Config.NETWORK_ID), did, newOwner, Long.toString(transferSeq));
+    }
+
+    /** The digest a master DID signs to delegate to {@code delegateDid} ([HC-169] bound to the network). */
     public static byte[] delegationDigest(String masterDid, String delegateDid) {
-        return com.hybrid.blockchain.Crypto.hashWithDomain("HC-SSI-DELEGATE-v1", masterDid, delegateDid);
+        return com.hybrid.blockchain.Crypto.hashWithDomain("HC-SSI-DELEGATE-v2",
+                Integer.toString(com.hybrid.blockchain.Config.NETWORK_ID), masterDid, delegateDid);
     }
 }

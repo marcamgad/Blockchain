@@ -550,6 +550,24 @@ public class DeviceLifecycleManager {
     /**
      * Revoke device (permanent disable for security reasons)
      */
+    /**
+     * [HC-169] Transfers an active device to {@code newOwner}: the current owner signs
+     * SSIManager.transferOwnershipDigest (with the DID's transfer sequence), and both the DID
+     * controller and the record's owner change. A transfer through SSIManager alone left the two
+     * owners disagreeing.
+     */
+    public void transferOwnership(String deviceId, String newOwner, byte[] ownerPublicKey, byte[] signature) {
+        DeviceRecord record = getDeviceRecord(deviceId);
+        if (record.getStatus() != DeviceStatus.ACTIVE && record.getStatus() != DeviceStatus.SUSPENDED)
+            throw new IllegalStateException("Only an active or suspended device can change owner: " + deviceId);
+        if (record.getDid() == null) throw new IllegalStateException("Device has no DID: " + deviceId);
+        if (ownerPublicKey == null || !Crypto.deriveAddress(ownerPublicKey).equals(record.getOwner()))
+            throw new SecurityException("Transfer of " + deviceId + " is not signed by its owner");
+        ssiManager.transferOwnership(record.getDid(), newOwner, ownerPublicKey, signature, currentBlockHeight);
+        record.setOwner(newOwner);
+        record.setLastActivityBlock(currentBlockHeight);
+    }
+
     /** [HC-168] True iff {@code address} is the account of the trusted manufacturer {@code manufacturer}. */
     private boolean isManufacturerAddress(String manufacturer, String address) {
         byte[] key = manufacturer == null ? null : trustedManufacturers.get(manufacturer);
