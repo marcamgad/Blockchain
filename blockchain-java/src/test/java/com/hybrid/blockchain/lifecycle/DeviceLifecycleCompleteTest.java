@@ -109,11 +109,7 @@ public class DeviceLifecycleCompleteTest {
         }
         
         if (action.equals("PROVISION")) {
-            byte[] message = (deviceId + man + model).getBytes();
-            byte[] combined = new byte[message.length + devPub.length];
-            System.arraycopy(message, 0, combined, 0, message.length);
-            System.arraycopy(devPub, 0, combined, message.length, devPub.length);
-            data.put("signature", Crypto.bytesToHex(Crypto.sign(Crypto.hash(combined), actor.getPrivateKey())));
+            data.put("signature", Crypto.bytesToHex(Crypto.sign(com.hybrid.blockchain.lifecycle.DeviceLifecycleManager.attestationDigest(deviceId, man, model, devPub, true), actor.getPrivateKey())));
         }
         
         Transaction tx = new Transaction.Builder()

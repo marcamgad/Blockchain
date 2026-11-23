@@ -325,7 +325,7 @@ public class DeviceLifecycleManager {
         }
 
         // Verify manufacturer attestation
-        if (!verifyManufacturerAttestation(deviceId, manufacturer, model, devicePublicKey, manufacturerSignature)) {
+        if (!verifyManufacturerAttestation(deviceId, manufacturer, model, devicePublicKey, manufacturerSignature, enablePUF)) {
             throw new SecurityException("Invalid manufacturer attestation for device: " + deviceId);
         }
 
@@ -550,11 +550,22 @@ public class DeviceLifecycleManager {
     /**
      * Revoke device (permanent disable for security reasons)
      */
+    /** [HC-168] True iff {@code address} is the account of the trusted manufacturer {@code manufacturer}. */
+    private boolean isManufacturerAddress(String manufacturer, String address) {
+        byte[] key = manufacturer == null ? null : trustedManufacturers.get(manufacturer);
+        return key != null && address != null && address.equals(Crypto.deriveAddress(key));
+    }
+
     public void revokeDevice(String deviceId, String caller, String reason) {
         DeviceRecord record = getDeviceRecord(deviceId);
 
         // Verify caller is owner or admin
-        if (!caller.equals(record.getOwner())) {
+        // [HC-168] a device still PROVISIONING has no owner: its manufacturer may revoke it (a leaked
+        // device key, or a squatted device id, could not be revoked by anyone before)
+        boolean manufacturerRevokesUnclaimed = currentBlockHeight >= com.hybrid.blockchain.Config.ATTESTATION_V2_ACTIVATION_HEIGHT
+                && record.getStatus() == DeviceStatus.PROVISIONING && record.getOwner() == null
+                && isManufacturerAddress(record.getManufacturer(), caller);
+        if (!manufacturerRevokesUnclaimed && !caller.equals(record.getOwner())) {
             // In production, check if caller is admin
             throw new SecurityException("Only device owner can revoke device: " + deviceId);
         }
@@ -603,15 +614,36 @@ public class DeviceLifecycleManager {
     /**
      * Verify manufacturer attestation signature
      */
+    /**
+     * [HC-168] What a manufacturer signs to attest a device (ATTESTATION_V2_ACTIVATION_HEIGHT on): every
+     * field the PROVISION sets, the network, and a domain, each length-prefixed.
+     */
+    public static byte[] attestationDigest(String deviceId, String manufacturer, String model,
+                                           byte[] devicePublicKey, boolean pufEnabled) {
+        return Crypto.hashWithDomain("HYBRIDCHAIN-DEVICE-ATTESTATION-v2",
+                java.nio.ByteBuffer.allocate(4).putInt(com.hybrid.blockchain.Config.NETWORK_ID).array(),
+                utf8(deviceId), utf8(manufacturer), utf8(model), devicePublicKey,
+                new byte[]{(byte) (pufEnabled ? 1 : 0)});
+    }
+
+    private static byte[] utf8(String s) {
+        return s == null ? new byte[0] : s.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+    }
+
     private boolean verifyManufacturerAttestation(
             String deviceId,
             String manufacturer,
             String model,
             byte[] devicePublicKey,
-            byte[] signature) {
+            byte[] signature,
+            boolean pufEnabled) {
         byte[] manufacturerPublicKey = trustedManufacturers.get(manufacturer);
-        if (manufacturerPublicKey == null) {
+        if (manufacturerPublicKey == null || devicePublicKey == null || signature == null) {
             return false;
+        }
+        if (currentBlockHeight >= com.hybrid.blockchain.Config.ATTESTATION_V2_ACTIVATION_HEIGHT) {
+            return Crypto.verify(attestationDigest(deviceId, manufacturer, model, devicePublicKey, pufEnabled),
+                    signature, manufacturerPublicKey);
         }
 
         // Message format: deviceId || manufacturer || model || devicePublicKey

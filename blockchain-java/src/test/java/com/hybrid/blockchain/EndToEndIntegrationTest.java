@@ -29,11 +29,7 @@ public class EndToEndIntegrationTest {
             chain.getAccountState().credit(device.getAddress(), 100); // For fees
             
             // 1. Provision Device (Manufacturer signs attestation)
-            byte[] msg = (deviceId + "SIEMENS" + "M1").getBytes();
-            byte[] combined = new byte[msg.length + device.getPublicKey().length];
-            System.arraycopy(msg, 0, combined, 0, msg.length);
-            System.arraycopy(device.getPublicKey(), 0, combined, msg.length, device.getPublicKey().length);
-            byte[] att = Crypto.sign(Crypto.hash(combined), manufacturer.getPrivateKey());
+            byte[] att = Crypto.sign(com.hybrid.blockchain.lifecycle.DeviceLifecycleManager.attestationDigest(deviceId, "SIEMENS", "M1", device.getPublicKey(), true), manufacturer.getPrivateKey());
             
             chain.getAccountState().getLifecycleManager().provisionDevice(
                     deviceId, "SIEMENS", "M1", device.getPublicKey(), att);

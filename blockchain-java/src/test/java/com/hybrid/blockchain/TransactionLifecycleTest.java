@@ -688,11 +688,7 @@ public class TransactionLifecycleTest {
         String model = "Sensor-X";
 
         // Message format: deviceId || manufacturer || model || devicePublicKey
-        byte[] message = (deviceId + "MAN1" + model).getBytes();
-        byte[] combined = new byte[message.length + deviceKey.getPublicKey().length];
-        System.arraycopy(message, 0, combined, 0, message.length);
-        System.arraycopy(deviceKey.getPublicKey(), 0, combined, message.length, deviceKey.getPublicKey().length);
-        byte[] sig = Crypto.sign(Crypto.hash(combined), manufacturer.getPrivateKey());
+        byte[] sig = Crypto.sign(com.hybrid.blockchain.lifecycle.DeviceLifecycleManager.attestationDigest(deviceId, "MAN1", model, deviceKey.getPublicKey(), true), manufacturer.getPrivateKey());
 
         java.util.Map<String, Object> data = new java.util.HashMap<>();
         data.put("action", "PROVISION");
@@ -904,12 +900,8 @@ public class TransactionLifecycleTest {
         data.put("devicePublicKey", Crypto.bytesToHex(deviceKey.getPublicKey()));
         data.put("pufEnabled", false); // Legacy support
         TestKeyPair registeredManufacturer = new TestKeyPair(999);
-        byte[] message = (deviceId + "MAN1" + "LEGACY-MOD-X").getBytes();
-        byte[] combined = new byte[message.length + deviceKey.getPublicKey().length];
-        System.arraycopy(message, 0, combined, 0, message.length);
-        System.arraycopy(deviceKey.getPublicKey(), 0, combined, message.length, deviceKey.getPublicKey().length);
 
-        byte[] sig = Crypto.sign(Crypto.hash(combined), registeredManufacturer.getPrivateKey());
+        byte[] sig = Crypto.sign(com.hybrid.blockchain.lifecycle.DeviceLifecycleManager.attestationDigest(deviceId, "MAN1", "LEGACY-MOD-X", deviceKey.getPublicKey(), false), registeredManufacturer.getPrivateKey());
         data.put("manufacturerSignature", Crypto.bytesToHex(sig));
 
         Transaction pTx = new Transaction.Builder()

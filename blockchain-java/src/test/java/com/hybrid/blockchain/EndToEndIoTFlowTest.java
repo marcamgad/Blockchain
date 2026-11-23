@@ -30,12 +30,8 @@ public class EndToEndIoTFlowTest {
             
             // Create valid attestation signature
             String model = "model-x";
-            byte[] message = (deviceId + "manuf-1" + model).getBytes();
             byte[] devicePk = device.getPublicKey();
-            byte[] combined = new byte[message.length + devicePk.length];
-            System.arraycopy(message, 0, combined, 0, message.length);
-            System.arraycopy(devicePk, 0, combined, message.length, devicePk.length);
-            byte[] sig = com.hybrid.blockchain.Crypto.sign(com.hybrid.blockchain.Crypto.hash(combined), manufacturer.getPrivateKey());
+            byte[] sig = com.hybrid.blockchain.Crypto.sign(com.hybrid.blockchain.lifecycle.DeviceLifecycleManager.attestationDigest(deviceId, "manuf-1", model, devicePk, true), manufacturer.getPrivateKey());
             
             lcm.provisionDevice(deviceId, "manuf-1", model, devicePk, sig);
             lcm.activateDevice(deviceId, deviceId, devicePk);

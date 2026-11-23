@@ -21,11 +21,7 @@ class DeviceActivationTest {
     private static DeviceLifecycleManager provisioned(String id) {
         DeviceLifecycleManager lcm = new DeviceLifecycleManager(new SSIManager());
         lcm.registerManufacturer("MAN", MAN.getPublicKey());
-        byte[] msg = (id + "MAN" + "m").getBytes(StandardCharsets.UTF_8);
-        byte[] combined = new byte[msg.length + DEVICE.getPublicKey().length];
-        System.arraycopy(msg, 0, combined, 0, msg.length);
-        System.arraycopy(DEVICE.getPublicKey(), 0, combined, msg.length, DEVICE.getPublicKey().length);
-        lcm.provisionDevice(id, "MAN", "m", DEVICE.getPublicKey(), Crypto.sign(Crypto.hash(combined), MAN.getPrivateKey()), true);
+        lcm.provisionDevice(id, "MAN", "m", DEVICE.getPublicKey(), Crypto.sign(com.hybrid.blockchain.lifecycle.DeviceLifecycleManager.attestationDigest(id, "MAN", "m", DEVICE.getPublicKey(), true), MAN.getPrivateKey()), true);
         return lcm;
     }
 
@@ -68,11 +64,7 @@ class DeviceActivationTest {
         DeviceLifecycleManager lcm = s.getLifecycleManager();
         lcm.registerManufacturer("MAN", MAN.getPublicKey());
         String id = "d-2";
-        byte[] msg = (id + "MAN" + "m").getBytes(StandardCharsets.UTF_8);
-        byte[] combined = new byte[msg.length + DEVICE.getPublicKey().length];
-        System.arraycopy(msg, 0, combined, 0, msg.length);
-        System.arraycopy(DEVICE.getPublicKey(), 0, combined, msg.length, DEVICE.getPublicKey().length);
-        lcm.provisionDevice(id, "MAN", "m", DEVICE.getPublicKey(), Crypto.sign(Crypto.hash(combined), MAN.getPrivateKey()), true);
+        lcm.provisionDevice(id, "MAN", "m", DEVICE.getPublicKey(), Crypto.sign(com.hybrid.blockchain.lifecycle.DeviceLifecycleManager.attestationDigest(id, "MAN", "m", DEVICE.getPublicKey(), true), MAN.getPrivateKey()), true);
         lcm.activateDevice(id, OWNER.getAddress(), DEVICE.getPublicKey(), 1L, OWNER.getAddress(),
                 consent(id, OWNER.getAddress(), DEVICE));
         lcm.updateFirmware(id, "2.0", Crypto.hash("fw".getBytes(StandardCharsets.UTF_8)), OWNER.getAddress());

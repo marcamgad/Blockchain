@@ -235,17 +235,13 @@ public final class IoTLabTool {
             ids.add(id);
             keys.put(id, k);
             byte[] pub = Crypto.derivePublicKey(k);
-            byte[] msg = (id + MANUFACTURER + MODEL).getBytes(StandardCharsets.UTF_8);
-            byte[] combined = new byte[msg.length + pub.length];
-            System.arraycopy(msg, 0, combined, 0, msg.length);
-            System.arraycopy(pub, 0, combined, msg.length, pub.length);
             Map<String, Object> p = new LinkedHashMap<>();
             p.put("action", "PROVISION");
             p.put("deviceId", id);
             p.put("manufacturer", MANUFACTURER);
             p.put("model", MODEL);
             p.put("devicePublicKey", HexUtils.encode(pub));
-            p.put("manufacturerSignature", HexUtils.encode(Crypto.sign(Crypto.hash(combined), manufacturer)));
+            p.put("manufacturerSignature", HexUtils.encode(Crypto.sign(com.hybrid.blockchain.lifecycle.DeviceLifecycleManager.attestationDigest(id, MANUFACTURER, MODEL, pub, true), manufacturer)));
             submitted.put(id + "/PROVISION", submit(owner, Transaction.Type.IOT_MANAGEMENT, id, 0, m.writeValueAsBytes(p)));
         }
         waitUntil(() -> ids.stream().allMatch(id -> !"NONE".equals(deviceStatus(v1, id))), blockMs * 4);

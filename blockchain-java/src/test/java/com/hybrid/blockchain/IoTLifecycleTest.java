@@ -26,11 +26,7 @@ public class IoTLifecycleTest {
         
         // 2. Provision Device
         // Message format: deviceId || manufacturer || model || devicePublicKey
-        byte[] message = (deviceId + "Factory_A" + "ModelX").getBytes();
-        byte[] combined = new byte[message.length + device.getPublicKey().length];
-        System.arraycopy(message, 0, combined, 0, message.length);
-        System.arraycopy(device.getPublicKey(), 0, combined, message.length, device.getPublicKey().length);
-        byte[] attestation = Crypto.sign(Crypto.hash(combined), manufacturer.getPrivateKey());
+        byte[] attestation = Crypto.sign(com.hybrid.blockchain.lifecycle.DeviceLifecycleManager.attestationDigest(deviceId, "Factory_A", "ModelX", device.getPublicKey(), true), manufacturer.getPrivateKey());
         
         DeviceLifecycleManager.DeviceRecord record = lifecycle.provisionDevice(
                 deviceId, "Factory_A", "ModelX", device.getPublicKey(), attestation);
@@ -66,11 +62,7 @@ public class IoTLifecycleTest {
         String deviceId = "iot-actuator-01";
         
         lifecycle.registerManufacturer("Factory_A", manufacturer.getPublicKey());
-        byte[] msg = (deviceId + "Factory_A" + "ModelY").getBytes();
-        byte[] combined = new byte[msg.length + device.getPublicKey().length];
-        System.arraycopy(msg, 0, combined, 0, msg.length);
-        System.arraycopy(device.getPublicKey(), 0, combined, msg.length, device.getPublicKey().length);
-        byte[] att = Crypto.sign(Crypto.hash(combined), manufacturer.getPrivateKey());
+        byte[] att = Crypto.sign(com.hybrid.blockchain.lifecycle.DeviceLifecycleManager.attestationDigest(deviceId, "Factory_A", "ModelY", device.getPublicKey(), true), manufacturer.getPrivateKey());
         
         lifecycle.provisionDevice(deviceId, "Factory_A", "ModelY", device.getPublicKey(), att);
         lifecycle.activateDevice(deviceId, owner.getAddress(), device.getPublicKey());
@@ -95,11 +87,7 @@ public class IoTLifecycleTest {
         String deviceId = "cam-01";
         
         lifecycle.registerManufacturer("M", v1.getPublicKey());
-        byte[] msg = (deviceId + "M" + "C1").getBytes();
-        byte[] combined = new byte[msg.length + d1.getPublicKey().length];
-        System.arraycopy(msg, 0, combined, 0, msg.length);
-        System.arraycopy(d1.getPublicKey(), 0, combined, msg.length, d1.getPublicKey().length);
-        byte[] att = Crypto.sign(Crypto.hash(combined), v1.getPrivateKey());
+        byte[] att = Crypto.sign(com.hybrid.blockchain.lifecycle.DeviceLifecycleManager.attestationDigest(deviceId, "M", "C1", d1.getPublicKey(), true), v1.getPrivateKey());
         
         lifecycle.provisionDevice(deviceId, "M", "C1", d1.getPublicKey(), att);
         lifecycle.activateDevice(deviceId, o1.getAddress(), d1.getPublicKey());

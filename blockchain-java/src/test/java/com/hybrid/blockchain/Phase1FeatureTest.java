@@ -92,11 +92,7 @@ public class Phase1FeatureTest {
         // Actually, provisionDevice verifies attestation FIRST. 
         // To bypass verification or make it pass, we'd need a valid signature.
         // Let's create a valid manufacturer signature.
-        byte[] message = (deviceId + "trusted-mf" + "model-X").getBytes();
-        byte[] combined = new byte[message.length + pubKey.length];
-        System.arraycopy(message, 0, combined, 0, message.length);
-        System.arraycopy(pubKey, 0, combined, message.length, pubKey.length);
-        byte[] mfSig = com.hybrid.blockchain.Crypto.sign(com.hybrid.blockchain.Crypto.hash(combined), BigInteger.valueOf(123));
+        byte[] mfSig = com.hybrid.blockchain.Crypto.sign(com.hybrid.blockchain.lifecycle.DeviceLifecycleManager.attestationDigest(deviceId, "trusted-mf", "model-X", pubKey, true), BigInteger.valueOf(123));
 
         DeviceLifecycleManager.DeviceRecord record = lifecycle.provisionDevice(
             deviceId, "trusted-mf", "model-X", pubKey, mfSig);

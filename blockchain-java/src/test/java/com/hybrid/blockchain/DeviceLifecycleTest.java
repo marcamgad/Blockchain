@@ -294,11 +294,7 @@ public class DeviceLifecycleTest {
      * Helper: Create manufacturer attestation signature
      */
     private byte[] createManufacturerAttestation(String deviceId, String model, byte[] devicePublicKey) {
-        byte[] message = (deviceId + manufacturerId + model).getBytes();
-        byte[] combined = new byte[message.length + devicePublicKey.length];
-        System.arraycopy(message, 0, combined, 0, message.length);
-        System.arraycopy(devicePublicKey, 0, combined, message.length, devicePublicKey.length);
 
-        return Crypto.sign(Crypto.hash(combined), manufacturerPrivateKey);
+        return Crypto.sign(com.hybrid.blockchain.lifecycle.DeviceLifecycleManager.attestationDigest(deviceId, manufacturerId, model, devicePublicKey, true), manufacturerPrivateKey);
     }
 }

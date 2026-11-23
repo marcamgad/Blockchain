@@ -98,12 +98,8 @@ public class SevereBlockchainTest {
         // 1. Provision (Secure Attestation)
         blockchain.getAccountState().getLifecycleManager().registerManufacturer("Manuf-Alpha", manufacturer.getPublicKey());
         
-        byte[] attestationMsg = (deviceId + "Manuf-Alpha" + "Titan-X").getBytes();
         byte[] devicePk = device.getPublicKey();
-        byte[] combined = new byte[attestationMsg.length + devicePk.length];
-        System.arraycopy(attestationMsg, 0, combined, 0, attestationMsg.length);
-        System.arraycopy(devicePk, 0, combined, attestationMsg.length, devicePk.length);
-        byte[] sig = Crypto.sign(Crypto.hash(combined), manufacturer.getPrivateKey());
+        byte[] sig = Crypto.sign(com.hybrid.blockchain.lifecycle.DeviceLifecycleManager.attestationDigest(deviceId, "Manuf-Alpha", "Titan-X", devicePk, true), manufacturer.getPrivateKey());
 
         blockchain.getAccountState().getLifecycleManager().provisionDevice(deviceId, "Manuf-Alpha", "Titan-X", device.getPublicKey(), sig);
         blockchain.getAccountState().getLifecycleManager().activateDevice(deviceId, deviceId, device.getPublicKey());

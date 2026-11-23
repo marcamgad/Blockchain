@@ -41,17 +41,13 @@ class IoTIngressPathTest {
     }
 
     static Map<String, Object> provision(String deviceId, TestKeyPair device) {
-        byte[] msg = (deviceId + MFR + MODEL).getBytes(StandardCharsets.UTF_8);
-        byte[] combined = new byte[msg.length + device.getPublicKey().length];
-        System.arraycopy(msg, 0, combined, 0, msg.length);
-        System.arraycopy(device.getPublicKey(), 0, combined, msg.length, device.getPublicKey().length);
         Map<String, Object> p = new LinkedHashMap<>();
         p.put("action", "PROVISION");
         p.put("deviceId", deviceId);
         p.put("manufacturer", MFR);
         p.put("model", MODEL);
         p.put("devicePublicKey", HexUtils.encode(device.getPublicKey()));
-        p.put("manufacturerSignature", HexUtils.encode(Crypto.sign(Crypto.hash(combined), MAKER.getPrivateKey())));
+        p.put("manufacturerSignature", HexUtils.encode(Crypto.sign(com.hybrid.blockchain.lifecycle.DeviceLifecycleManager.attestationDigest(deviceId, MFR, MODEL, device.getPublicKey(), true), MAKER.getPrivateKey())));
         return p;
     }
 
@@ -59,6 +55,9 @@ class IoTIngressPathTest {
     static Map<String, Object> provision(String deviceId, TestKeyPair device, boolean puf) {
         Map<String, Object> p = provision(deviceId, device);
         p.put("pufEnabled", puf);
+        // [HC-168] the attestation covers pufEnabled
+        p.put("manufacturerSignature", HexUtils.encode(Crypto.sign(com.hybrid.blockchain.lifecycle.DeviceLifecycleManager.attestationDigest(
+                deviceId, MFR, MODEL, device.getPublicKey(), puf), MAKER.getPrivateKey())));
         return p;
     }
 

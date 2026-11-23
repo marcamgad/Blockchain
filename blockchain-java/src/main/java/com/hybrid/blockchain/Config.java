@@ -182,6 +182,15 @@ public final class Config {
     public static final long IOT_DECOMMISSION_ACTIVATION_HEIGHT = 0L;
 
     /**
+     * [HC-168] From this height the manufacturer attestation signs DeviceLifecycleManager.attestationDigest
+     * (domain, NETWORK_ID, deviceId, manufacturer, model, device key, pufEnabled, length-prefixed), not
+     * hash(deviceId || manufacturer || model || key): that left pufEnabled unsigned, was replayable on
+     * another network, and the concatenation was ambiguous. The manufacturer may revoke a device that
+     * is still PROVISIONING (it has no owner, so nobody could). 0 = new networks.
+     */
+    public static final long ATTESTATION_V2_ACTIVATION_HEIGHT = 0L;
+
+    /**
      * [O-6] Protocol constant (not an environment flag: a per-node setting would change validity).
      * PRIVATE_TRANSFER moves no value, so it is rejected. Consensus rule: a chain that already
      * contains PRIVATE_TRANSFER transactions cannot be replayed by nodes with this rule.

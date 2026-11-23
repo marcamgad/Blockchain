@@ -17,11 +17,7 @@ class PufNullifierDeterminismTest {
         DeviceLifecycleManager lcm = new DeviceLifecycleManager(new com.hybrid.blockchain.identity.SSIManager());
         lcm.registerManufacturer("MAN1", manufacturer.getPublicKey());
         String id = "dev-1", model = "m1";
-        byte[] msg = (id + "MAN1" + model).getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        byte[] combined = new byte[msg.length + device.getPublicKey().length];
-        System.arraycopy(msg, 0, combined, 0, msg.length);
-        System.arraycopy(device.getPublicKey(), 0, combined, msg.length, device.getPublicKey().length);
-        byte[] sig = Crypto.sign(Crypto.hash(combined), manufacturer.getPrivateKey());
+        byte[] sig = Crypto.sign(com.hybrid.blockchain.lifecycle.DeviceLifecycleManager.attestationDigest(id, "MAN1", model, device.getPublicKey(), true), manufacturer.getPrivateKey());
         lcm.provisionDevice(id, "MAN1", model, device.getPublicKey(), sig, true);
         return lcm.getDeviceRecord(id).getPufNullifier();
     }
