@@ -373,9 +373,16 @@ public class Storage implements AutoCloseable {
 
     public void saveUTXO(Map<String, ?> obj) {
         put("utxo:set", obj);
+        del(STATE_AT);   // [HC-148] an explicit save replaces the pointer to a snapshot
     }
 
     public Map<String, Object> loadUTXO() {
+        Map<String, Object> snap = pointedSnapshot();
+        if (snap != null && snap.get("utxo") instanceof Map) {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> u = (Map<String, Object>) snap.get("utxo");
+            return u;
+        }
         @SuppressWarnings("unchecked")
         Map<String, Object> result = get("utxo:set", Map.class);
         return result;
@@ -383,13 +390,45 @@ public class Storage implements AutoCloseable {
 
     public void saveState(AccountState state) {
         put("state:account", state.toJSON());
+        del(STATE_AT);   // [HC-148] an explicit save replaces the pointer to a snapshot
     }
 
     public AccountState loadState() {
+        Map<String, Object> snap = pointedSnapshot();
+        if (snap != null && snap.get("state") instanceof Map) {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> s = (Map<String, Object>) snap.get("state");
+            return AccountState.fromMap(s);
+        }
         @SuppressWarnings("unchecked")
         Map<String, Object> raw = get("state:account", Map.class);
         if (raw == null) return new AccountState();
         return AccountState.fromMap(raw);
+    }
+
+    // ── [HC-148] one full state write per block ──────────────────────────────
+
+    /** Height whose snapshot holds the current state and UTXO set (instead of second full copies). */
+    static final String STATE_AT = "state:at";
+
+    /**
+     * [HC-148] After a block, the current state and UTXO set are exactly the snapshot just written
+     * for its height: record that height instead of writing both again in full (every block wrote
+     * the whole state twice and the UTXO set twice). The old full records are deleted.
+     */
+    public void saveStateAt(int height) {
+        put(STATE_AT, height);
+        del("state:account");
+        del("utxo:set");
+    }
+
+    private Map<String, Object> pointedSnapshot() {
+        Number h = get(STATE_AT, Number.class);
+        if (h == null) return null;
+        @SuppressWarnings("unchecked")
+        Map<String, Object> snap = get("snapshot:" + h.intValue(), Map.class);
+        if (snap == null) throw new IllegalStateException("[HC-148] state points to missing snapshot " + h);
+        return snap;
     }
 
     public void putMeta(String key, Object value) {

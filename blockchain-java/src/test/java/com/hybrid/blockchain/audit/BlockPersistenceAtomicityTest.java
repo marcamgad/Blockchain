@@ -35,12 +35,13 @@ class BlockPersistenceAtomicityTest {
     static final class FailingStorage extends Storage {
         volatile boolean failNextStateWrite;
         FailingStorage(String dir) throws Exception { super(dir, AES); }
-        @Override public void saveState(AccountState state) {
+        // [HC-148] a block now records its state with saveStateAt (the full state is in its snapshot)
+        @Override public void saveStateAt(int height) {
             if (failNextStateWrite) {
                 failNextStateWrite = false;
                 throw new RuntimeException("simulated crash while writing the state");
             }
-            super.saveState(state);
+            super.saveStateAt(height);
         }
     }
 

@@ -1350,15 +1350,16 @@ public class Blockchain {
         storage.putMeta("totalMinted", totalMinted);
 
         storage.saveBlock(block.getHash(), block);
-        storage.saveUTXO(utxo.toJSON());
-        storage.saveState(state);
 
         // Save snapshot for fork resolution (save at height index to allow revert from index+1)
         // [HC-022] the snapshot also carries the chain-level counters revertTip must restore
+        // [HC-148] state and UTXO are serialised once, written once (in the snapshot), and the
+        // current-state records point to it; they used to be serialised and written again in full
         Map<String, Object> snapState = state.toJSON();
         snapState.put(SNAP_TOTAL_MINTED, totalMinted);
         snapState.put(SNAP_BASE_FEE, nextBaseFee);
         storage.saveSnapshot((int)block.getIndex(), snapState, utxo.toJSON());
+        storage.saveStateAt((int) block.getIndex());
         // [HC-031] bounded retention: drop the snapshot that just fell out of the window
         long expired = block.getIndex() - Config.SNAPSHOT_RETENTION;
         if (expired > 0) storage.del("snapshot:" + expired);
