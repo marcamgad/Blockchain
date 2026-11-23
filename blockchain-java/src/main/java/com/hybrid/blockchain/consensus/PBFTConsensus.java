@@ -993,8 +993,14 @@ public class PBFTConsensus implements Consensus {
         return lastCommittedSeq;
     }
 
+    /** [HC-189] A validator in the set and not jailed: only such a node signs votes. */
+    public boolean canVote(String id) {
+        return id != null && validators.containsKey(id) && !jailedValidators.contains(id);
+    }
+
     public synchronized void triggerViewChange() {
         if (!isLocalValidator()) return;   // [HC-136]
+        if (jailedValidators.contains(localValidatorId)) return;   // [HC-189] every peer refuses its votes
         castViewChange(viewNumber + 1);
     }
 

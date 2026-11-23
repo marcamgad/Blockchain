@@ -367,6 +367,53 @@ class ProposalVotingTest {
     }
 
     @Test
+    @DisplayName("[HC-189] a jailed validator does not vote, but still follows the chain")
+    void jailedValidatorFollowsWithoutVoting() throws Exception {
+        TestKeyPair[] k = {new TestKeyPair(8731), new TestKeyPair(8732), new TestKeyPair(8733), new TestKeyPair(8734)};
+        Map<String, byte[]> set = new HashMap<>();
+        for (TestKeyPair t : k) set.put(t.getAddress(), t.getPublicKey());
+        PBFTConsensus probe = new PBFTConsensus(set, k[0].getAddress(), k[0].getPrivateKey());
+        String leaderId = probe.getCurrentLeader();
+        probe.shutdown();
+        TestKeyPair leader = null, local = null;
+        for (TestKeyPair t : k) {
+            if (t.getAddress().equals(leaderId)) leader = t;
+            else if (local == null) local = t;
+        }
+        try (ChainFixture fx = new ChainFixture()) {
+            PBFTConsensus pbft = new PBFTConsensus(set, local.getAddress(), local.getPrivateKey());
+            fx.getBlockchain().setConsensus(pbft);
+            fx.getBlockchain().init();
+            Captured sent = new Captured();
+            pbft.setMessenger(sent);
+            pbft.setJailedValidators(java.util.Set.of(local.getAddress()));
+            java.security.KeyPairGenerator g = java.security.KeyPairGenerator.getInstance("EC", "BC");
+            g.initialize(new java.security.spec.ECGenParameterSpec("secp256r1"));
+            PeerNode node = new PeerNode(9077, fx.getBlockchain(), pbft, local.getPrivateKey(), g.generateKeyPair(),
+                    new com.hybrid.blockchain.security.CertificateAuthority(Crypto.hash("test-network-ca".getBytes())));
+            try {
+                Block b = proposal(fx.getBlockchain(), leader, System.currentTimeMillis());
+                Throwable t = catchThrowable(() -> node.onProposal(b));
+                assertThat(t).as("live run: 'Validator is jailed' on every block").isNull();
+                assertThat(sent.prepares).isEmpty();
+                for (TestKeyPair v : k) {
+                    if (v == local) continue;
+                    PBFTConsensus.PBFTMessage c = new PBFTConsensus.PBFTMessage(PBFTConsensus.Phase.COMMIT, 0, 1, b.getHash(), v.getAddress());
+                    c.sign(v.getPrivateKey());
+                    pbft.addCommitVote(0, 1, b.getHash(), v.getAddress(), c.signature);
+                }
+                node.onProposal(b);
+                assertThat(fx.getBlockchain().getHeight()).as("follows the committed chain").isEqualTo(1);
+                assertThat(sent.prepares).isEmpty();
+                assertThat(sent.commits).isEmpty();
+                assertThat(catchThrowable(pbft::triggerViewChange)).isNull();
+            } finally {
+                node.shutdown();
+            }
+        }
+    }
+
+    @Test
     @DisplayName("PBFTConsensus refuses to record a conflicting vote under its own id")
     void ownConflictingVoteRefused() {
         TestKeyPair[] k = {new TestKeyPair(8711), new TestKeyPair(8712), new TestKeyPair(8713), new TestKeyPair(8714)};

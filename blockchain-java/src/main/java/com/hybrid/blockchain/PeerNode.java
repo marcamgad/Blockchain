@@ -1118,6 +1118,13 @@ public class PeerNode implements PBFTConsensus.PBFTMessenger {
                     log.warn("[PBFT] Ignoring proposal {} at seq {}: {}", hash, seq, notApplicable.getMessage());
                     return;
                 }
+                // [HC-189] a jailed validator follows the chain (it applies the block once the others
+                // commit it) but casts no vote: every peer refuses it, and it logged an ERROR per block
+                if (!pbft.canVote(localAddress)) {
+                    pbft.setPendingBlock(seq, block);
+                    if (pbft.hasQuorum(seq, PBFTConsensus.Phase.COMMIT)) applyBlockAtSequence(pbft, seq);
+                    return;
+                }
                 if (!pbft.reserveOwnVote(PBFTConsensus.Phase.PREPARE, view, seq, hash)) {
                     log.warn("[PBFT] Ignoring proposal {} at seq {}: already PREPAREd another block in view {}",
                             hash, seq, view);
@@ -1154,7 +1161,7 @@ public class PeerNode implements PBFTConsensus.PBFTMessenger {
     }
 
     private void sendCommit(PBFTConsensus pbft, long seq, String hash, long view) {
-        if (!pbft.isValidator(localAddress)) return;
+        if (!pbft.canVote(localAddress)) return;   // [HC-189]
         // [HC-133] after a restart sentCommits is empty: the signed record still locks the height
         String locked = lockedHash(seq);
         if (locked != null && !locked.equals(hash) && !hash.equals(pbft.getJustifiedHash(seq))) return;
@@ -1325,6 +1332,11 @@ public class PeerNode implements PBFTConsensus.PBFTMessenger {
         long view = pbft.getViewNumber();
         // [HC-087] the re-proposed block keeps its original proposer (acceptNewView checked the new
         // leader's NEW_VIEW); still at most one PREPARE per (view, height)
+        if (!pbft.canVote(localAddress)) {   // [HC-189] jailed: keep the block, cast no vote
+            pbft.setPendingBlock(seq, block);
+            if (pbft.hasQuorum(seq, PBFTConsensus.Phase.COMMIT)) applyBlockAtSequence(pbft, seq);
+            return;
+        }
         if (!pbft.reserveOwnVote(PBFTConsensus.Phase.PREPARE, view, seq, block.getHash())) return;
         pbft.setPendingBlock(seq, block);
         PBFTConsensus.PBFTMessage prep = new PBFTConsensus.PBFTMessage(
