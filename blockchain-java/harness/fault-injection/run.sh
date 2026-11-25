@@ -41,6 +41,20 @@ check() {
 container_of() { awk -v a="$1" '$2==a {print $1}' "$ADDR"; }
 leader() { curl -s "$(url 1)/api/v1/consensus" | "$PY" -c 'import json,sys; print(json.load(sys.stdin)["currentLeader"])'; }
 key_of() { grep "^V$1_KEY=" "$ENV" | cut -d= -f2; }
+# The equivocation reporter pays a fee, so it must hold coins. Only block leaders are paid (one
+# MINT per block) and the leader changes only on a view change, so a fixed reporter (v1) may never
+# have led: in run 20261125T132415Z v1 had 0 coins and the evidence was refused. Pick the most
+# recent reward recipient other than validator $1 (the cheater); fall back to v1.
+funded_reporter() {
+  local cheater="$1" h idx to
+  h="$(curl -s --max-time 10 "$(url 1)/api/v1/chain/height" | grep -o '[0-9]\+' | head -1)"
+  for ((; h >= 1; h--)); do
+    to="$(curl -s --max-time 10 "$(url 1)/api/v1/blocks/height/$h" | grep -o '"type":"MINT","from":null,"to":"hb[0-9a-f]*' | sed 's/.*"to":"//' | head -1)"
+    idx="$(awk -v a="$to" '$2==a {sub("hc-v", "", $1); print $1}' "$ADDR")"
+    [[ -n "$idx" && "$idx" != "$cheater" ]] && { echo "$idx"; return; }
+  done
+  echo 1
+}
 # after a netem phase: no node may keep a netem qdisc. One that does is removed and the phase is
 # recorded as a harness failure, so later phases are not reported as run on a clean network.
 netem_cleared() {
@@ -115,10 +129,11 @@ for sc in "${SCENARIOS[@]}"; do
       # the tool runs on the host, where Config's static checks need a storage key; it stores
       # nothing, so a throw-away random key and DEBUG mode are enough
       TOOL_AES="$(od -An -tx1 -N16 /dev/urandom | tr -d ' \n')"
+      REPORTER="$(funded_reporter "$N")"; echo "equivocation reporter: hc-v$REPORTER (holds block rewards)"
       if ( cd "$ROOT" && SEP=":"; case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) SEP=";" ;; esac
         java -DDEBUG=true -DSTORAGE_AES_KEY="$TOOL_AES" -cp "target/test-classes${SEP}target/classes${SEP}$(cat cp.txt)" \
           com.hybrid.blockchain.harness.EquivocationEvidenceTool \
-          "$(key_of "$N")" "$(key_of 1)" "$(url 1)" ) 2>&1 | tee -a "$OUT.log"; [[ ${PIPESTATUS[0]} -eq 0 ]]; then
+          "$(key_of "$N")" "$(key_of "$REPORTER")" "$(url "$REPORTER")" ) 2>&1 | tee -a "$OUT.log"; [[ ${PIPESTATUS[0]} -eq 0 ]]; then
         CHEATER="$(awk -v c="hc-v$N" '$1==c {print $2}' "$ADDR")"
         sleep $((BLOCK_S * 3)); check --phase equivocation/jail --expect-jailed "$CHEATER" --expect-progress 1 --timeout $((BLOCK_S * 6))
       else
