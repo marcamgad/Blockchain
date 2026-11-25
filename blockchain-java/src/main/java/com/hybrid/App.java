@@ -287,7 +287,14 @@ public class App {
                 if (pbft.hasOwnVote(PBFTConsensus.Phase.PREPARE, pbft.getViewNumber(), blockchain.getHeight() + 1)) {
                     return;
                 }
-                if (nodeId.equals(pbft.getCurrentLeader())) {   // [HC-014] null-safe: no leader eligible -> skip slot
+                // [HC-191] propose one block time after the previous block, whoever proposed it: the
+                // loop ticks every second, so a new term's leader does not wait for its own phase
+                Block tip = blockchain.getLatestBlock();
+                if (tip != null && System.currentTimeMillis() < tip.getTimestamp() + Config.TARGET_BLOCK_TIME_MS) {
+                    return;
+                }
+                // [HC-191] the leader of the next height (it rotates every Config.LEADER_TERM_BLOCKS)
+                if (nodeId.equals(pbft.leaderFor(blockchain.getHeight() + 1))) {   // [HC-014] null-safe: no leader eligible -> skip slot
                     // Generate a new block
                     Block block = blockchain.createBlock(nodeId, Config.MAX_TRANSACTIONS_PER_BLOCK);
 
@@ -323,7 +330,7 @@ public class App {
                 // silently by the executor, and this node would never propose again
                 log.error("[PROPOSER] Error in block production: {}", t.getMessage(), t);
             }
-        }, Config.TARGET_BLOCK_TIME_MS, Config.TARGET_BLOCK_TIME_MS, TimeUnit.MILLISECONDS);
+        }, Config.TARGET_BLOCK_TIME_MS, 1_000L, TimeUnit.MILLISECONDS);   // [HC-191] 1 s ticks, gated above
 
         return scheduler;
     }

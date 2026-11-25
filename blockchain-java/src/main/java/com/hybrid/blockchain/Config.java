@@ -200,6 +200,30 @@ public final class Config {
     public static final long UTXO_LEDGER_ACTIVATION_HEIGHT = 0L;
 
     /**
+     * [HC-191] From this height the leader rotates every {@link #LEADER_TERM_BLOCKS} blocks inside
+     * a view: leader(v, h) = eligible[(v + floor(h / T)) mod n]. Before, the leader changed only on
+     * a view change: in the 2026-11-25 harness run one validator led 47 of 53 blocks, took 47 of 53
+     * rewards, and could have censored for as long as it liked. 0 = new networks.
+     */
+    public static final long LEADER_ROTATION_ACTIVATION_HEIGHT = 0L;
+
+    /**
+     * [HC-191] Blocks per leader term T (protocol constant, committed by genesis). Chosen to minimise
+     * the expected extra delay per transaction:
+     * <pre>
+     *   J(T) = c*S^2 / (2 n T)   +   b*T / (2 n)
+     *          crashed leaders       censoring leaders
+     * </pre>
+     * S = view-change timeout / block time = (2*60 + 15) / 60 = 2.25 blocks: a crashed leader's term
+     * stalls the chain S blocks once per round of n terms, and a transaction arriving in the stall
+     * waits S/2 on average. b Byzantine leaders can each hold a transaction back for the rest of their
+     * term (T/2 on average). dJ/dT = 0 gives T* = S * sqrt(c / b); with as many crashed as Byzantine
+     * leaders (c = b, the PBFT design point f), T* = S = 2.25, and J(2) < J(3) < J(1). Independent
+     * of n. Re-derive if the block time or the view-change timeout changes.
+     */
+    public static final int LEADER_TERM_BLOCKS = 2;
+
+    /**
      * [O-6] Protocol constant (not an environment flag: a per-node setting would change validity).
      * PRIVATE_TRANSFER moves no value, so it is rejected. Consensus rule: a chain that already
      * contains PRIVATE_TRANSFER transactions cannot be replayed by nodes with this rule.

@@ -124,7 +124,7 @@ public class App {
                     try {
                         if (blockchain.isPaused()) return;
 
-                        String leader = consensus.selectLeader(consensus.getViewNumber());
+                        String leader = consensus.leaderFor(blockchain.getHeight() + 1);   // [HC-191]
                         if (!localId.equals(leader)) return; // not our slot
 
                         Block block = blockchain.createBlock(localId, Config.MAX_TRANSACTIONS_PER_BLOCK);

@@ -253,6 +253,9 @@ public class PBFTConsensusCompleteTest {
              assertThat(tb.getConsensus().getReputationMap().getOrDefault(leader, 100.0)).isGreaterThan(repBefore);
              
              // P1.16: View Change (Missed slot)
+             // [HC-191] the slot that is missed is height 2, whose leader is the leader of the next
+             // term (the leader rotates every Config.LEADER_TERM_BLOCKS); that one is penalised
+             leader = p.getCurrentLeader();
              double repAfterSuccess = tb.getConsensus().getReputationMap().getOrDefault(leader, 100.0);
              p.triggerViewChange();
              // Manually advance view to trigger penalty calculation logic if tied to consensus state

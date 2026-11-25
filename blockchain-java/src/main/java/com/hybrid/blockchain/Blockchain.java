@@ -2238,6 +2238,8 @@ public class Blockchain {
         }
         for (Map.Entry<String, Long> h : heights.entrySet())
             parts.add((h.getKey() + "=" + h.getValue()).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        // [HC-191] nodes with another term length elect other leaders
+        parts.add(("LEADER_TERM_BLOCKS=" + Config.LEADER_TERM_BLOCKS).getBytes(java.nio.charset.StandardCharsets.UTF_8));
         return Crypto.bytesToHex(Crypto.hashWithDomain("HYBRIDCHAIN-GENESIS-PARAMS-v1", parts.toArray(new byte[0][])));
     }
 

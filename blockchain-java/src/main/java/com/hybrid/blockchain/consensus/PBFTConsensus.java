@@ -313,7 +313,7 @@ public class PBFTConsensus implements Consensus {
         if (committedBlocks.contains(blockHash)) return true;
 
         // Verify leader identity
-        String leader = selectLeader(viewNumber);
+        String leader = leaderFor(block.getIndex());   // [HC-191]
         if (!block.getValidatorId().equals(leader)) {
             log.warn("[PBFT] Block not from current leader. Expected: {}, Got: {}",
                     leader, block.getValidatorId());
@@ -525,13 +525,30 @@ public class PBFTConsensus implements Consensus {
      * height agree on. Reputation is still tracked, for monitoring only.</p>
      */
     public String selectLeader(long view) {
+        return selectLeader(view, 0);
+    }
+
+    /**
+     * [HC-191] Leader of height {@code height} in view {@code view}: the round-robin index advances
+     * by one every {@link com.hybrid.blockchain.Config#LEADER_TERM_BLOCKS} blocks, and by one on
+     * each view change. Every input (view, height, validator set, jail set) is agreed by all nodes
+     * that judge the same block, so the HC-082 leader agreement is kept.
+     */
+    public String selectLeader(long view, long height) {
         List<String> eligible = new ArrayList<>();
         for (String id : validators.keySet()) {
             if (!jailedValidators.contains(id)) eligible.add(id);
         }
         if (eligible.isEmpty()) return null;
         Collections.sort(eligible);
-        return eligible.get((int) Math.floorMod(view, (long) eligible.size()));
+        long term = height >= com.hybrid.blockchain.Config.LEADER_ROTATION_ACTIVATION_HEIGHT
+                ? Math.floorDiv(height, (long) com.hybrid.blockchain.Config.LEADER_TERM_BLOCKS) : 0;
+        return eligible.get((int) Math.floorMod(view + term, (long) eligible.size()));
+    }
+
+    /** [HC-191] The leader of {@code height} in the current view. */
+    public String leaderFor(long height) {
+        return selectLeader(viewNumber, height);
     }
 
     // ── FEATURE 2: Reputation management ────────────────────────────────────
@@ -884,7 +901,7 @@ public class PBFTConsensus implements Consensus {
 
     /** [HC-087] A proposal is voted on only if its proposer leads the current view. */
     public boolean isFromCurrentLeader(Block block) {
-        String leader = getCurrentLeader();
+        String leader = block == null ? null : leaderFor(block.getIndex());   // [HC-191] the leader of its height
         return block != null && leader != null && leader.equals(block.getValidatorId());
     }
 
@@ -959,27 +976,38 @@ public class PBFTConsensus implements Consensus {
         castViewChange(smallest);
     }
 
+    /** [HC-191] From the VIEW_CHANGE votes for {@code newView}: the height the chain resumes at. */
     private synchronized void processViewChange(long newView) {
+        Map<String, PBFTMessage> votes = viewChangeLog.get(newView);
+        List<Long> seqs = new ArrayList<>();
+        if (votes != null) for (PBFTMessage m : votes.values()) seqs.add(m.sequenceNumber);
+        processViewChange(newView, seqs.isEmpty() ? lastCommittedSeq + 1 : resumeSeqOf(seqs));
+    }
+
+    private synchronized void processViewChange(long newView, long resumeHeight) {
         if (viewNumber >= newView) return;
         // [E1] Penalise the leader of the view being abandoned HERE, at the 2f+1
         // quorum boundary — this is a consensus-ordered event, so every correct node
         // that reaches it applies the identical update. Applying it in
         // triggerViewChange() (on the local timer) is what broke Leader Agreement:
         // see docs/formal/pbft_leader_model.md Theorem 1 and §9 item E1.
-        String faultyLeader = selectLeader(viewNumber);
+        String faultyLeader = selectLeader(viewNumber, resumeHeight);   // [HC-191]
         if (faultyLeader != null) {
             updateReputation(faultyLeader, REP_MISSED_SLOT);
             log.info("[PBFT] View-change quorum for {} — penalised abandoned leader {}", newView, faultyLeader);
         }
-        String nextLeader = selectLeader(newView);
+        String nextLeader = selectLeader(newView, resumeHeight);   // [HC-191] leads the resumed height
         log.info("[PBFT] View {} quorum reached. Next leader: {}", newView, nextLeader);
         this.viewNumber = newView;
         persistSigningRecord();   // [HC-095] a restart resumes in this view, not in view 0
         resetTimer();   // [HC-083] the new leader gets a full (backed-off) period
         // [O-1] the new leader tells everyone which block (if any) must be re-proposed
-        if (localValidatorId != null && localValidatorId.equals(nextLeader) && localPrivateKey != null) {
+        // [HC-191] the sender is the leader of the height its NEW_VIEW certifies (what receivers check)
+        if (localValidatorId != null && localPrivateKey != null) {
             NewViewProof nv = buildNewView(newView);
-            if (nv != null && messenger != null) messenger.broadcastNewViewProof(nv);
+            if (nv != null && messenger != null
+                    && localValidatorId.equals(selectLeader(newView, resumeSeq(nv.viewChanges))))
+                messenger.broadcastNewViewProof(nv);
         }
     }
 
@@ -1223,12 +1251,16 @@ public class PBFTConsensus implements Consensus {
      * there, and sync delivers the committed one.
      */
     private long resumeSeq(Collection<ViewChangeProof> vcs) {
-        long max = 0;
         List<Long> seqs = new ArrayList<>();
-        for (ViewChangeProof vc : vcs) {
-            max = Math.max(max, vc.lastSeq);
-            seqs.add(vc.lastSeq);
-        }
+        for (ViewChangeProof vc : vcs) seqs.add(vc.lastSeq);
+        return resumeSeqOf(seqs);
+    }
+
+    /** The resume-height rule above, over the reported lastSeq values. */
+    private long resumeSeqOf(List<Long> reported) {
+        long max = 0;
+        List<Long> seqs = new ArrayList<>(reported);
+        for (long s : seqs) max = Math.max(max, s);
         if (!viewChangeV2(max) || seqs.isEmpty()) return max + 1;
         seqs.sort(Collections.reverseOrder());
         int f = maxFaulty(validators.size());
@@ -1307,10 +1339,11 @@ public class PBFTConsensus implements Consensus {
             throw new SecurityException("NEW_VIEW carries " + distinct.size() + " valid view changes, need " + quorumSize());
         // The 2f+1 VIEW_CHANGEs certify the view change itself, so apply it first: it adjusts the
         // abandoned leader's reputation, which the leader election for the new view depends on.
-        if (viewNumber < nv.newView) processViewChange(nv.newView);
-        if (!nv.leaderId.equals(selectLeader(nv.newView)))
-            throw new SecurityException("NEW_VIEW for view " + nv.newView + " not from its leader");
         long seq = resumeSeq(distinct.values());
+        if (viewNumber < nv.newView) processViewChange(nv.newView, seq);
+        // [HC-191] the NEW_VIEW comes from the leader of the height the chain resumes at
+        if (!nv.leaderId.equals(selectLeader(nv.newView, seq)))
+            throw new SecurityException("NEW_VIEW for view " + nv.newView + " not from its leader");
         PreparedProof chosen = choosePrepared(distinct.values());
         String chosenHash = chosen == null ? null : chosen.blockHash;
         PBFTMessage m = newViewMessage(nv.newView, seq, chosenHash, nv.leaderId);
@@ -1341,7 +1374,8 @@ public class PBFTConsensus implements Consensus {
 
     // ── Accessors ────────────────────────────────────────────────────────────
 
-    public String getCurrentLeader()   { return selectLeader(viewNumber); }
+    /** [HC-191] The leader of the next height (the one after the last committed block). */
+    public String getCurrentLeader()   { return leaderFor(lastCommittedSeq + 1); }
     public int    getValidatorCount()  { return validators.size(); }
     public int    getMaxFaultyNodes()  { return maxFaulty(validators.size()); }
 
